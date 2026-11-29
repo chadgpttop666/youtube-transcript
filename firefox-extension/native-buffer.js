@@ -2,7 +2,8 @@
 (() => {
   if (window.__yttNativeBuffer) return;
 
-  const TARGET_SECONDS = 300;
+  const DEFAULT_TARGET_SECONDS = 300;
+  const BUFFER_TARGETS = new Set([30, 60, 120, 180, DEFAULT_TARGET_SECONDS]);
   const MIB = 1024 * 1024;
   const bundleFields = new Map();
   let session = null;
@@ -126,7 +127,7 @@
     return null;
   }
 
-  function patchSabr(loader, videoId) {
+  function patchSabr(loader, videoId, targetSeconds) {
     const candidates = Object.values(loader).filter((value) =>
       value?.loader === loader && value.policy === loader.policy && value.audioTrack === loader.audioTrack &&
       value.videoTrack === loader.videoTrack);
@@ -156,8 +157,8 @@
       original = policy;
       raised = {
         ...policy,
-        targetAudioReadaheadMs: Math.max(policy.targetAudioReadaheadMs, TARGET_SECONDS * 1000),
-        targetVideoReadaheadMs: Math.max(policy.targetVideoReadaheadMs, TARGET_SECONDS * 1000),
+        targetAudioReadaheadMs: Math.max(policy.targetAudioReadaheadMs, targetSeconds * 1000),
+        targetVideoReadaheadMs: Math.max(policy.targetVideoReadaheadMs, targetSeconds * 1000),
       };
       return raised;
     }
@@ -175,33 +176,33 @@
     };
   }
 
-  function patchLoader(loader, videoId, fields) {
+  function patchLoader(loader, videoId, fields, targetSeconds) {
     const policy = loader.policy;
     if (!fields || !policy || !loader.audioTrack || !loader.videoTrack) return null;
 
-    const limits = [TARGET_SECONDS, 96 * MIB, 16 * MIB];
+    const limits = [targetSeconds, 96 * MIB, 16 * MIB];
     const changes = [];
     for (const [index, key] of fields.entries()) {
       const limit = limits[index];
       const descriptor = Object.getOwnPropertyDescriptor(policy, key);
       if (!descriptor?.writable || typeof descriptor.value !== "number") return null;
       const previous = descriptor.value;
-      if (index === 0 && !(previous > 0)) continue; // У плеера уже нет лимита по времени.
-      if (!Number.isFinite(previous) || previous <= 0) return null;
-      if (previous < limit) changes.push({ key, previous, limit });
+      if (index !== 0 && (!Number.isFinite(previous) || previous <= 0)) return null;
+      if (index === 0 ? previous !== limit : previous < limit) changes.push({ key, previous, limit });
     }
-    const sabr = patchSabr(loader, videoId);
+    const sabr = patchSabr(loader, videoId, targetSeconds);
     for (const { key, limit } of changes) policy[key] = limit;
     return () => {
       sabr?.restore();
       // При переполнении YouTube сам уменьшает размеры. Оставляем меньший лимит.
-      for (const { key, previous } of changes) {
-        if (Number.isFinite(policy[key]) && policy[key] > previous) policy[key] = previous;
+      for (const { key, previous, limit } of changes) {
+        const current = policy[key];
+        if (current === limit || (previous > 0 && previous < current && current < limit)) policy[key] = previous;
       }
     };
   }
 
-  function pausedFill(loader) {
+  function pausedFill(loader, targetSeconds) {
     if (typeof loader.resume !== "function") return null;
     const resume = Function.prototype.toString.call(loader.resume);
     if (!resume.includes("isSuspended")) return null;
@@ -223,7 +224,7 @@
           return;
         }
         if (video.ended || video.seeking || !Number.isFinite(video.duration)) return;
-        const goal = Math.min(TARGET_SECONDS, video.duration - video.currentTime);
+        const goal = Math.min(targetSeconds, video.duration - video.currentTime);
         if (goal - bufferedAhead(video) < 1) return;
         if (loader.isSuspended === true) {
           if (!suspend) return;
@@ -299,8 +300,8 @@
               document.getElementById("movie_player") !== player || player.classList.contains("ad-showing")) return;
         }
         current.loader = loader;
-        current.restore = patchLoader(loader, current.videoId, fields);
-        current.fill = current.restore ? pausedFill(loader) : null;
+        current.restore = patchLoader(loader, current.videoId, fields, current.targetSeconds);
+        current.fill = current.restore ? pausedFill(loader, current.targetSeconds) : null;
         current.reason = current.restore ? null : "limits";
       }
       current.fill?.update(player.querySelector("video.html5-main-video"));
@@ -325,16 +326,22 @@
       reason: session?.reason ?? null,
       bufferedSeconds: ad ? null : bufferedAhead(video),
       initialSeconds: session?.initialSeconds ?? null,
-      targetSeconds: TARGET_SECONDS,
+      targetSeconds: session?.targetSeconds ?? DEFAULT_TARGET_SECONDS,
     };
   }
 
-  function setEnabled(enabled) {
+  function setEnabled(enabled, requestedSeconds) {
     if (!enabled) stop();
-    else if (!session && watchVideoId()) {
-      session = { videoId: watchVideoId(), initialSeconds: status().bufferedSeconds };
-      session.timer = setInterval(update, 1000);
-      update();
+    else {
+      const videoId = watchVideoId();
+      const targetSeconds = BUFFER_TARGETS.has(requestedSeconds) ? requestedSeconds : DEFAULT_TARGET_SECONDS;
+      if (videoId && (session?.videoId !== videoId || session.targetSeconds !== targetSeconds)) {
+        const initialSeconds = session?.videoId === videoId ? session.initialSeconds : status().bufferedSeconds;
+        stop();
+        session = { videoId, initialSeconds, targetSeconds };
+        session.timer = setInterval(update, 1000);
+        update();
+      }
     }
     return status();
   }

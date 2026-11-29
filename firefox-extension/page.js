@@ -224,7 +224,7 @@
       if (cmd === "info") result = await getInfo();
       else if (cmd === "transcript") result = await getTranscript(args);
       else if (cmd === "buffer-status") result = window.__yttNativeBuffer.status();
-      else if (cmd === "buffer-set") result = window.__yttNativeBuffer.setEnabled(args?.enabled === true);
+      else if (cmd === "buffer-set") result = window.__yttNativeBuffer.setEnabled(args?.enabled === true, args?.targetSeconds);
       else throw new Error(`неизвестная команда ${cmd}`);
       window.postMessage({ __ytt: "res", id, ok: true, result }, location.origin);
     } catch (err) {

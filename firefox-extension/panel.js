@@ -10,10 +10,13 @@
   window.__yttPanel = true;
 
   const SVG = "http://www.w3.org/2000/svg";
-  const DEFAULT_RECT = { top: 72, right: 24, width: 360, height: 560 };
+  const MARGIN = 8;
+  const DEFAULT_RECT = { top: 56, right: 24, width: 460, height: 620 };
   let host = null;
   let frame = null;
   let button = null;
+  let panelReady = null;
+  let preferredRect = DEFAULT_RECT;
 
   const svgEl = (name, attrs) => {
     const el = document.createElementNS(SVG, name);
@@ -25,24 +28,42 @@
   async function savedRect() {
     try {
       const { panelRect } = await browser.storage.local.get("panelRect");
-      return { ...DEFAULT_RECT, ...panelRect };
+      return {
+        top: Number.isFinite(panelRect?.top) ? panelRect.top : DEFAULT_RECT.top,
+        right: Number.isFinite(panelRect?.right) ? panelRect.right : DEFAULT_RECT.right,
+        width: Number.isFinite(panelRect?.width) ? panelRect.width : DEFAULT_RECT.width,
+        height: Number.isFinite(panelRect?.height) ? panelRect.height : DEFAULT_RECT.height,
+      };
     } catch {
-      return { ...DEFAULT_RECT };
+      return DEFAULT_RECT;
     }
   }
 
-  function placeWithinViewport(rect) {
-    const width = Math.min(Math.max(280, rect.width), window.innerWidth - 16);
-    const height = Math.min(Math.max(240, rect.height), window.innerHeight - 16);
-    const left = Math.min(Math.max(8, window.innerWidth - rect.right - width), window.innerWidth - width - 8);
-    const top = Math.min(Math.max(8, rect.top), window.innerHeight - height - 8);
-    Object.assign(host.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+  function placeWithinViewport() {
+    const maxWidth = Math.max(1, window.innerWidth - 2 * MARGIN);
+    const maxHeight = Math.max(1, window.innerHeight - 2 * MARGIN);
+    const width = Math.min(Math.max(DEFAULT_RECT.width, preferredRect.width), maxWidth);
+    const height = Math.min(Math.max(DEFAULT_RECT.height, preferredRect.height), maxHeight);
+    const left = Math.max(MARGIN, Math.min(window.innerWidth - preferredRect.right - width, window.innerWidth - width - MARGIN));
+    const top = Math.max(MARGIN, Math.min(preferredRect.top, window.innerHeight - height - MARGIN));
+    Object.assign(host.style, {
+      left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+      minWidth: `${Math.min(280, maxWidth)}px`, minHeight: `${Math.min(240, maxHeight)}px`,
+      maxWidth: `${maxWidth}px`, maxHeight: `${maxHeight}px`,
+    });
   }
 
   function rememberRect() {
+    if (!isOpen() || !host.isConnected) return;
     const r = host.getBoundingClientRect();
-    const panelRect = { top: Math.round(r.top), right: Math.round(window.innerWidth - r.right), width: Math.round(r.width), height: Math.round(r.height) };
-    browser.storage.local.set({ panelRect }).catch(() => {});
+    if (r.width <= 0 || r.height <= 0) return;
+    // Когда окно браузера тесное, сохраняем больший размер для следующего открытия.
+    preferredRect = {
+      top: Math.round(r.top), right: Math.round(window.innerWidth - r.right),
+      width: r.width >= window.innerWidth - 2 * MARGIN ? Math.max(preferredRect.width, r.width) : Math.round(r.width),
+      height: r.height >= window.innerHeight - 2 * MARGIN ? Math.max(preferredRect.height, r.height) : Math.round(r.height),
+    };
+    browser.storage.local.set({ panelRect: preferredRect }).catch(() => {});
   }
 
   async function createPanel() {
@@ -54,14 +75,13 @@
       zIndex: "2147483000",
       display: "flex",
       flexDirection: "column",
+      boxSizing: "border-box",
       background: "#1f1f23",
       border: "1px solid rgba(127, 127, 127, 0.45)",
       borderRadius: "10px",
       boxShadow: "0 8px 28px rgba(0, 0, 0, 0.35)",
       overflow: "hidden",
       resize: "both",
-      minWidth: "280px",
-      minHeight: "240px",
     });
 
     // Полоска сверху: за неё панель перетаскивают, × закрывает.
@@ -104,14 +124,13 @@
     const tabId = await browser.runtime.sendMessage({ cmd: "whoami" }).catch(() => null);
     frame.src = browser.runtime.getURL(`popup.html?embedded=1${tabId != null ? `&tab=${tabId}` : ""}`);
     frame.setAttribute("allow", "clipboard-write");
-    Object.assign(frame.style, { all: "initial", flex: "1", width: "100%", border: "0", display: "block", background: "#1f1f23" });
+    Object.assign(frame.style, { all: "initial", flex: "1", minHeight: "0", width: "100%", border: "0", display: "block", background: "#1f1f23" });
 
     host.append(bar, frame);
     enableDrag(bar);
     // Конец растягивания за уголок — запоминаем размер.
     host.addEventListener("pointerup", () => setTimeout(rememberRect, 0));
-    placeWithinViewport(await savedRect());
-    mount();
+    preferredRect = await savedRect();
   }
 
   function enableDrag(bar) {
@@ -119,15 +138,15 @@
     bar.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       const r = host.getBoundingClientRect();
-      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top };
+      start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, width: r.width, height: r.height };
       bar.setPointerCapture(e.pointerId);
       frame.style.pointerEvents = "none"; // иначе фрейм «съест» движение мыши
       e.preventDefault();
     });
     bar.addEventListener("pointermove", (e) => {
       if (!start) return;
-      const left = Math.min(Math.max(0, start.left + e.clientX - start.x), window.innerWidth - 60);
-      const top = Math.min(Math.max(0, start.top + e.clientY - start.y), window.innerHeight - 30);
+      const left = Math.max(MARGIN, Math.min(start.left + e.clientX - start.x, window.innerWidth - start.width - MARGIN));
+      const top = Math.max(MARGIN, Math.min(start.top + e.clientY - start.y, window.innerHeight - start.height - MARGIN));
       Object.assign(host.style, { left: `${left}px`, top: `${top}px` });
     });
     const end = () => {
@@ -148,8 +167,10 @@
   }
 
   async function showPanel() {
-    if (!host) await createPanel();
+    panelReady ??= createPanel();
+    await panelReady;
     host.style.display = "flex";
+    placeWithinViewport();
     mount();
     updateButton();
   }
@@ -159,7 +180,7 @@
     updateButton();
   }
 
-  const isOpen = () => !!host && host.style.display !== "none";
+  const isOpen = () => !!host?.isConnected && host.style.display !== "none";
   const togglePanel = () => (isOpen() ? hidePanel() : showPanel());
 
   // ── Кнопка в плеере ─────────────────────────────────────────────────
@@ -223,13 +244,8 @@
   document.addEventListener("yt-navigate-finish", ensureButton);
   document.addEventListener("fullscreenchange", () => isOpen() && mount());
   window.addEventListener("resize", () => {
-    if (isOpen()) placeWithinViewport({ ...DEFAULT_RECT, ...readRect() });
+    if (isOpen()) placeWithinViewport();
   });
-
-  function readRect() {
-    const r = host.getBoundingClientRect();
-    return { top: r.top, right: window.innerWidth - r.right, width: r.width, height: r.height };
-  }
 
   // Адрес страницы панель узнаёт отсюда, а не из tabs.get: Firefox отдаёт
   // адрес вкладки не всегда (зависит от выданных разрешений).

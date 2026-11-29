@@ -75,9 +75,19 @@
   </section>
 
   <section id="pane-buffer" class="pane" hidden>
+    <label>Запас видео вперёд
+      <select id="bufferTarget" disabled>
+        <option value="30">30 секунд</option>
+        <option value="60">1 минута</option>
+        <option value="120">2 минуты</option>
+        <option value="180">3 минуты</option>
+        <option value="300" selected>5 минут</option>
+      </select>
+    </label>
     <p id="bufferState" class="hint" role="status">Измеряю буфер…</p>
+    <progress id="bufferProgress" aria-label="Заполненность буфера" hidden></progress>
     <div class="row buttons">
-      <button id="bufferStart" class="primary" disabled>Догружать до 5 минут</button>
+      <button id="bufferStart" class="primary" disabled>Включить</button>
       <button id="bufferStop" disabled>Выключить</button>
     </div>
   </section>

@@ -2,6 +2,7 @@ const $ = (id) => document.getElementById(id);
 const DEFAULTS = {
   langs: "ru en", format: "txt", timestamps: false, saveAs: false,
   dubVoice: "tera:ru_m5", dubDuck: 20, dubMerge: true, dubWait: true, dubSubs: false, tab: "pane-subs",
+  bufferTarget: 300,
 };
 let settings = { ...DEFAULTS };
 let tab = null;
@@ -114,7 +115,7 @@ async function run(action) {
 }
 
 async function saveSettings() {
-  settings = {
+  const fields = {
     langs: $("langs").value.trim() || DEFAULTS.langs,
     format: $("format").value,
     timestamps: $("timestamps").checked,
@@ -126,7 +127,8 @@ async function saveSettings() {
     dubSubs: $("dubSubs").checked,
     tab: settings.tab,
   };
-  await browser.storage.local.set(settings);
+  settings = { ...settings, ...fields };
+  await browser.storage.local.set(fields);
 }
 
 // ── Озвучка ─────────────────────────────────────────────────────────────
@@ -283,10 +285,21 @@ async function stopDub() {
 }
 
 let bufferChanging = false;
+let bufferStatus = null;
+let bufferRevision = 0;
 
 function showBuffer(st) {
+  bufferStatus = st;
   $("bufferStart").disabled = bufferChanging || !st.available || st.enabled;
   $("bufferStop").disabled = bufferChanging || !st.enabled;
+  $("bufferTarget").disabled = bufferChanging || !st.available;
+  $("bufferTarget").value = String(st.enabled ? st.targetSeconds : settings.bufferTarget);
+  const progress = $("bufferProgress");
+  progress.hidden = !st.enabled || !st.applied || st.bufferedSeconds == null;
+  if (!progress.hidden) {
+    progress.max = st.targetSeconds;
+    progress.value = Math.min(st.bufferedSeconds, st.targetSeconds);
+  }
   if (!st.available) {
     $("bufferState").textContent = "Буфер доступен на странице обычного видео YouTube.";
     return;
@@ -308,11 +321,12 @@ function showBuffer(st) {
 async function pollBuffer() {
   if (bufferChanging) return;
   const current = generation;
+  const revision = bufferRevision;
   try {
     const st = await ask("buffer-status");
-    if (current === generation && !bufferChanging && settings.tab === "pane-buffer") showBuffer(st);
+    if (current === generation && revision === bufferRevision && settings.tab === "pane-buffer") showBuffer(st);
   } catch (e) {
-    if (current === generation && settings.tab === "pane-buffer") {
+    if (current === generation && revision === bufferRevision && settings.tab === "pane-buffer") {
       $("bufferState").textContent = isReloadError(e) ? RELOAD_HINT : e.message;
     }
   }
@@ -320,23 +334,34 @@ async function pollBuffer() {
 
 async function setBuffer(enabled) {
   const current = generation;
+  bufferRevision++;
   bufferChanging = true;
-  $("bufferStart").disabled = $("bufferStop").disabled = true;
+  $("bufferTarget").disabled = $("bufferStart").disabled = $("bufferStop").disabled = true;
   try {
-    const st = await ask("buffer-set", { enabled });
+    const st = await ask("buffer-set", { enabled, targetSeconds: Number($("bufferTarget").value) });
     if (current !== generation) return;
     bufferChanging = false;
     showBuffer(st);
   } catch (e) {
     if (current !== generation) return;
     bufferChanging = false;
+    if (bufferStatus) showBuffer(bufferStatus);
     $("bufferState").textContent = isReloadError(e) ? RELOAD_HINT : e.message;
-    $(enabled ? "bufferStart" : "bufferStop").disabled = false;
   }
+}
+
+function changeBufferTarget() {
+  settings.bufferTarget = Number($("bufferTarget").value);
+  browser.storage.local.set({ bufferTarget: settings.bufferTarget }).catch(() => {});
+  if (bufferStatus?.enabled) setBuffer(true);
 }
 
 async function init() {
   settings = { ...DEFAULTS, ...(await browser.storage.local.get(DEFAULTS)) };
+  const targetSelect = $("bufferTarget");
+  targetSelect.value = String(settings.bufferTarget);
+  settings.bufferTarget = Number(targetSelect.value) || DEFAULTS.bufferTarget;
+  targetSelect.value = String(settings.bufferTarget);
   $("langs").value = settings.langs;
   $("format").value = settings.format;
   $("timestamps").checked = settings.timestamps;
@@ -363,6 +388,7 @@ async function init() {
   $("dubStop").addEventListener("click", stopDub);
   $("bufferStart").addEventListener("click", () => setBuffer(true));
   $("bufferStop").addEventListener("click", () => setBuffer(false));
+  $("bufferTarget").addEventListener("change", changeBufferTarget);
   for (const t of document.querySelectorAll(".tab")) t.addEventListener("click", () => showTab(t.dataset.pane));
   $("dubText").addEventListener("input", () => {
     if (attachedKey) browser.storage.local.set({ [draftKey()]: $("dubText").value });
@@ -471,7 +497,9 @@ function videoKey(url) {
 function resetView() {
   clearInterval(pollTimer);
   bufferChanging = false;
-  $("bufferStart").disabled = $("bufferStop").disabled = true;
+  bufferStatus = null;
+  $("bufferTarget").disabled = $("bufferStart").disabled = $("bufferStop").disabled = true;
+  $("bufferProgress").hidden = true;
   $("bufferState").textContent = "Измеряю буфер…";
   info = null;
   $("title").textContent = "…";
