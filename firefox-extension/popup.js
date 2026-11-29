@@ -293,7 +293,14 @@ function showBuffer(st) {
   }
   const parts = [st.bufferedSeconds == null ? "Жду видео…" : `Готово к воспроизведению ${Math.floor(st.bufferedSeconds)} с.`];
   if (st.initialSeconds != null) parts.push(`До включения было ${Math.floor(st.initialSeconds)} с.`);
-  if (st.enabled) parts.push(st.applied ? `Цель ${st.targetSeconds} с.` : "Пока не удалось изменить параметры плеера.");
+  if (st.enabled) {
+    const reasons = {
+      player: "Жду доступ к загрузчику YouTube.",
+      limits: "Версия плеера не распознана. YouTube управляет буфером сам.",
+      error: "Не удалось применить параметры к загрузчику YouTube.",
+    };
+    parts.push(st.applied ? `Цель ${st.targetSeconds} с.` : reasons[st.reason] || "Жду загрузки плеера…");
+  }
   const status = parts.join(" ");
   if ($("bufferState").textContent !== status) $("bufferState").textContent = status;
 }

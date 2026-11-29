@@ -4,6 +4,7 @@
 
   const TARGET_SECONDS = 300;
   const MIB = 1024 * 1024;
+  const bundleFields = new Map();
   let session = null;
 
   function watchVideoId() {
@@ -23,7 +24,7 @@
   function findApplication(player) {
     // Стабильное имя диагностического метода привязано к обёртке. Внутри
     // она вызывает метод приложения, через который можно получить его this.
-    const candidates = Object.values(window._yt_player || {}).flatMap((entry) => {
+    const candidates = [...new Set(Object.values(window._yt_player || {}))].flatMap((entry) => {
       if (typeof entry !== "function" || !entry.prototype) return [];
       const descriptor = Object.getOwnPropertyDescriptor(entry.prototype, "getDebugText");
       if (typeof descriptor?.value !== "function" || !descriptor.writable) return [];
@@ -43,6 +44,86 @@
       Object.defineProperty(prototype, "getDebugText", descriptor);
     }
     return typeof app?.[contentMethod] === "function" ? { app, contentMethod } : null;
+  }
+
+  function findProvider(player, videoId) {
+    const prototypes = new Set(Object.values(window._yt_player || {}).flatMap((entry) =>
+      typeof entry === "function" && entry.prototype ? [entry.prototype] : []));
+    const patched = [];
+    let provider = null;
+    try {
+      for (const prototype of prototypes) {
+        const descriptor = Object.getOwnPropertyDescriptor(prototype, "getVideoData");
+        if (!descriptor?.writable || typeof descriptor.value !== "function" ||
+            typeof prototype.pauseVideo !== "function" || typeof prototype.seekTo !== "function") continue;
+        Object.defineProperty(prototype, "getVideoData", {
+          ...descriptor,
+          value(...args) {
+            const data = descriptor.value.apply(this, args);
+            if (data?.videoId === videoId && this.loader) provider = this;
+            return data;
+          },
+        });
+        patched.push([prototype, descriptor]);
+      }
+      if (patched.length) {
+        player.getVideoData?.();
+        if (!provider) player.getPlayerResponse?.();
+      }
+    } finally {
+      for (const [prototype, descriptor] of patched) Object.defineProperty(prototype, "getVideoData", descriptor);
+    }
+    return provider;
+  }
+
+  function fieldsFromConstructor(policy) {
+    const source = Function.prototype.toString.call(policy.constructor);
+    if (!source.includes("html5_request_size_min_kb") ||
+        !source.includes("html5_min_startup_buffered_media_duration_secs")) return null;
+    const entries = [...source.matchAll(/\bthis\.([\w$]+)\s*=\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|0x[\da-f]+)\s*[,;]/gi)];
+    const fields = [120, 20 * MIB, 8 * MIB].map((initial) => {
+      const matches = entries.filter(([, , value]) => Number(value) === initial);
+      return matches.length === 1 ? matches[0][1] : null;
+    });
+    return fields.every(Boolean) ? fields : null;
+  }
+
+  function fieldsFromBundle(source) {
+    const matches = source.matchAll(/\.info\.audio\s*\?\s*([\w$]+)\.policy\.([\w$]+)\s*:\s*\1\.policy\.([\w$]+)\s*\)\s*\/\s*\(/g);
+    const fields = new Map();
+    for (const match of matches) {
+      // В формуле длительность получается делением лимита в байтах на битрейт.
+      // Ниже та же функция ограничивает результат через Math.min.
+      const expression = source.slice(match.index, match.index + 1100).split(/\breturn\b/, 1)[0];
+      const caps = [...expression.matchAll(/Math\.min\(\s*[\w$]+\s*,\s*([\w$]+)\.policy\.([\w$]+)\s*\)/g)]
+        .filter(([, owner]) => owner === match[1]);
+      if (caps.length === 1) {
+        const result = [caps[0][2], match[3], match[2]];
+        if (new Set(result).size === result.length) fields.set(result.join(","), result);
+      }
+    }
+    return fields.size === 1 ? fields.values().next().value : null;
+  }
+
+  function readBundleFields(player) {
+    let configured;
+    try { configured = player.getWebPlayerContextConfig?.()?.jsUrl; } catch {}
+    const resources = [configured, ...Array.from(document.scripts || [], (script) => script.src),
+      ...(window.performance?.getEntriesByType("resource") ?? []).map((resource) => resource.name)];
+    for (const source of resources) {
+      if (typeof source !== "string" || !source.includes("/s/player/")) continue;
+      let url;
+      try { url = new URL(source, location.origin); } catch { continue; }
+      if (url.origin !== location.origin || !/^\/s\/player\/[\w-]+\/.*\/base\.js$/.test(url.pathname)) continue;
+      if (!bundleFields.has(url.href)) {
+        bundleFields.set(url.href, fetch(url.href, { credentials: "omit", signal: AbortSignal.timeout(6000) })
+          .then((response) => response.ok ? response.text() : "")
+          .then(fieldsFromBundle)
+          .catch(() => null));
+      }
+      return bundleFields.get(url.href);
+    }
+    return null;
   }
 
   function patchSabr(loader, videoId) {
@@ -94,24 +175,19 @@
     };
   }
 
-  function patchLoader(loader, videoId) {
+  function patchLoader(loader, videoId, fields) {
     const policy = loader.policy;
-    if (!policy || !loader.audioTrack || !loader.videoTrack) return null;
-    const source = Function.prototype.toString.call(policy.constructor);
-    if (!source.includes("html5_request_size_min_kb") ||
-        !source.includes("html5_min_startup_buffered_media_duration_secs")) return null;
+    if (!fields || !policy || !loader.audioTrack || !loader.videoTrack) return null;
 
-    // Имена полей минифицируются. Узнаём их по значениям по умолчанию в
-    // конструкторе загрузчика, а записываем только в проверенные поля экземпляра.
-    const fields = [...source.matchAll(/\bthis\.([\w$]+)\s*=\s*(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*[,;]/g)];
+    const limits = [TARGET_SECONDS, 96 * MIB, 16 * MIB];
     const changes = [];
-    for (const [initial, limit] of [[120, TARGET_SECONDS], [20 * MIB, 96 * MIB], [8 * MIB, 16 * MIB]]) {
-      const matches = fields.filter(([, , value]) => Number(value) === initial);
-      if (matches.length !== 1) return null;
-      const key = matches[0][1];
+    for (const [index, key] of fields.entries()) {
+      const limit = limits[index];
       const descriptor = Object.getOwnPropertyDescriptor(policy, key);
-      if (!descriptor?.writable || !Number.isFinite(descriptor.value) || descriptor.value <= 0) return null;
+      if (!descriptor?.writable || typeof descriptor.value !== "number") return null;
       const previous = descriptor.value;
+      if (index === 0 && !(previous > 0)) continue; // У плеера уже нет лимита по времени.
+      if (!Number.isFinite(previous) || previous <= 0) return null;
       if (previous < limit) changes.push({ key, previous, limit });
     }
     const sabr = patchSabr(loader, videoId);
@@ -125,42 +201,116 @@
     };
   }
 
+  function pausedFill(loader) {
+    if (typeof loader.resume !== "function") return null;
+    const resume = Function.prototype.toString.call(loader.resume);
+    if (!resume.includes("isSuspended")) return null;
+    const tick = resume.match(/\bthis\.([\w$]+)\(\)/)?.[1];
+    if (!tick || typeof loader[tick] !== "function") return null;
+    const prototype = Object.getPrototypeOf(loader);
+    const suspends = Object.getOwnPropertyNames(prototype).filter((key) => key !== "constructor").map((key) =>
+      Object.getOwnPropertyDescriptor(prototype, key)?.value).filter((method) => {
+      if (typeof method !== "function") return false;
+      const source = Function.prototype.toString.call(method);
+      return /\bthis\.isSuspended\s*=\s*(?:!0|true)\b/.test(source) && source.includes(".stop()");
+    });
+    const suspend = suspends.length === 1 ? suspends[0] : null;
+    let resumedVideo = null;
+    return {
+      update(video) {
+        if (!video?.paused) {
+          resumedVideo = null;
+          return;
+        }
+        if (video.ended || video.seeking || !Number.isFinite(video.duration)) return;
+        const goal = Math.min(TARGET_SECONDS, video.duration - video.currentTime);
+        if (goal - bufferedAhead(video) < 1) return;
+        if (loader.isSuspended === true) {
+          if (!suspend) return;
+          loader.resume();
+          if (!loader.isSuspended) resumedVideo = video;
+        } else {
+          loader[tick]();
+        }
+      },
+      restore() {
+        if (resumedVideo?.paused && !loader.isSuspended) suspend.call(loader, false);
+      },
+    };
+  }
+
+  function restoreLoader(current) {
+    const { fill, restore } = current;
+    current.fill = current.restore = null;
+    try {
+      fill?.restore();
+    } finally {
+      restore?.();
+    }
+  }
+
   function stop() {
     if (!session) return;
     const previous = session;
     session = null;
     clearInterval(previous.timer);
-    previous.restore?.();
+    restoreLoader(previous);
   }
 
-  function update() {
+  async function update() {
     if (!session) return;
     if (watchVideoId() !== session.videoId) return stop();
+    const current = session;
+    if (current.updating) return;
     const player = document.getElementById("movie_player");
-    if (!player?.getDebugText || player.classList.contains("ad-showing")) return;
-
-    if (session.player !== player) {
-      session.restore?.();
-      session.restore = null;
-      session.loader = null;
-      session.application = null;
-      session.player = player;
-    }
+    if (!player || player.classList.contains("ad-showing")) return;
+    current.updating = true;
     try {
-      session.application ||= findApplication(player);
-      const { app, contentMethod } = session.application || {};
-      const provider = app?.[contentMethod]();
+      if (current.player !== player) {
+        restoreLoader(current);
+        current.loader = current.provider = current.application = null;
+        current.player = player;
+      }
+      current.provider ||= findProvider(player, current.videoId);
+      if (!current.provider && player.getDebugText) current.application ||= findApplication(player);
+      const { app, contentMethod } = current.application || {};
+      const provider = current.provider || app?.[contentMethod]();
       const data = provider?.getVideoData?.();
-      if (!data || data.videoId !== session.videoId || data.isAd?.() !== false || data.isLivePlayback !== false) return;
+      if (!provider) {
+        current.reason = "player";
+        return;
+      }
+      const live = data?.isLivePlayback ?? data?.getPlayerResponse?.()?.videoDetails?.isLiveContent;
+      if (!data || data.videoId !== current.videoId || data.isAd?.() === true || live !== false) return;
 
       const loader = provider.loader;
-      if (!loader || loader === session.loader) return;
-      session.restore?.();
-      session.restore = null;
-      session.loader = loader;
-      session.restore = patchLoader(loader, session.videoId);
+      if (!loader?.policy) return;
+      if (loader !== current.loader) {
+        restoreLoader(current);
+        let fields = fieldsFromConstructor(loader.policy);
+        if (!fields) {
+          const lookup = readBundleFields(player);
+          if (!lookup) {
+            current.reason = "limits";
+            return;
+          }
+          fields = await lookup;
+          if (session !== current || provider.loader !== loader || watchVideoId() !== current.videoId ||
+              document.getElementById("movie_player") !== player || player.classList.contains("ad-showing")) return;
+        }
+        current.loader = loader;
+        current.restore = patchLoader(loader, current.videoId, fields);
+        current.fill = current.restore ? pausedFill(loader) : null;
+        current.reason = current.restore ? null : "limits";
+      }
+      current.fill?.update(player.querySelector("video.html5-main-video"));
     } catch {
-      stop();
+      if (session === current) {
+        restoreLoader(current);
+        current.reason = "error";
+      }
+    } finally {
+      current.updating = false;
     }
   }
 
@@ -172,6 +322,7 @@
       available: !!watchVideoId(),
       enabled: !!session,
       applied: !!session?.restore,
+      reason: session?.reason ?? null,
       bufferedSeconds: ad ? null : bufferedAhead(video),
       initialSeconds: session?.initialSeconds ?? null,
       targetSeconds: TARGET_SECONDS,
