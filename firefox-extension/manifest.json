@@ -20,7 +20,7 @@
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["page.js"],
+      "js": ["native-buffer.js", "page.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },

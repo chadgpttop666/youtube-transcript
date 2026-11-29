@@ -43,7 +43,7 @@ function updateTranslate() {
 function showInfo() {
   $("title").textContent = info.title || info.videoId;
   $("channel").textContent = info.author;
-  const onSubs = settings.tab !== "pane-dub";
+  const onSubs = settings.tab === "pane-subs";
   if (!info.tracks.length) {
     if (onSubs) setStatus("У этого видео нет субтитров. Распознать речь можно в приложении yt_gui (через Groq).", "err");
     return;
@@ -122,6 +122,9 @@ function showTab(paneId) {
     loadVoices();
     pollStatus();
     pollTimer = setInterval(pollStatus, 1000);
+  } else if (paneId === "pane-buffer") {
+    pollBuffer();
+    pollTimer = setInterval(pollBuffer, 1000);
   } else if (info && !info.tracks.length) {
     showInfo(); // вернуть сообщение «нет субтитров»
   }
@@ -207,6 +210,46 @@ async function stopDub() {
   }
 }
 
+let bufferChanging = false;
+
+function showBuffer(st) {
+  $("bufferStart").disabled = bufferChanging || !st.available || st.enabled;
+  $("bufferStop").disabled = bufferChanging || !st.enabled;
+  if (!st.available) {
+    $("bufferState").textContent = "Буфер доступен на странице обычного видео YouTube.";
+    return;
+  }
+  const parts = [st.bufferedSeconds == null ? "Жду видео…" : `Готово к воспроизведению ${Math.floor(st.bufferedSeconds)} с.`];
+  if (st.initialSeconds != null) parts.push(`До включения было ${Math.floor(st.initialSeconds)} с.`);
+  if (st.enabled) parts.push(st.applied ? `Цель ${st.targetSeconds} с.` : "Пока не удалось изменить параметры плеера.");
+  const status = parts.join(" ");
+  if ($("bufferState").textContent !== status) $("bufferState").textContent = status;
+}
+
+async function pollBuffer() {
+  if (bufferChanging) return;
+  try {
+    const st = await ask("buffer-status");
+    if (!bufferChanging && settings.tab === "pane-buffer") showBuffer(st);
+  } catch (e) {
+    if (settings.tab === "pane-buffer") $("bufferState").textContent = isReloadError(e) ? RELOAD_HINT : e.message;
+  }
+}
+
+async function setBuffer(enabled) {
+  bufferChanging = true;
+  $("bufferStart").disabled = $("bufferStop").disabled = true;
+  try {
+    const st = await ask("buffer-set", { enabled });
+    bufferChanging = false;
+    showBuffer(st);
+  } catch (e) {
+    bufferChanging = false;
+    $("bufferState").textContent = isReloadError(e) ? RELOAD_HINT : e.message;
+    $(enabled ? "bufferStart" : "bufferStop").disabled = false;
+  }
+}
+
 async function init() {
   settings = { ...DEFAULTS, ...(await browser.storage.local.get(DEFAULTS)) };
   $("langs").value = settings.langs;
@@ -226,6 +269,8 @@ async function init() {
   $("copy").addEventListener("click", () => run("copy"));
   $("dubStart").addEventListener("click", startDub);
   $("dubStop").addEventListener("click", stopDub);
+  $("bufferStart").addEventListener("click", () => setBuffer(true));
+  $("bufferStop").addEventListener("click", () => setBuffer(false));
   for (const t of document.querySelectorAll(".tab")) t.addEventListener("click", () => showTab(t.dataset.pane));
 
   [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -244,13 +289,13 @@ async function init() {
   const dubbing = await browser.tabs.sendMessage(tab.id, { cmd: "dub-status" }).catch(() => null);
   showTab(dubbing?.result?.active ? "pane-dub" : settings.tab);
 
-  if (settings.tab !== "pane-dub") setStatus("Читаю список субтитров…");
+  if (settings.tab === "pane-subs") setStatus("Читаю список субтитров…");
   try {
     info = await ask("info");
     showInfo();
   } catch (e) {
     $("title").textContent = "Не получилось подключиться к странице";
-    if (settings.tab !== "pane-dub" || isReloadError(e)) setStatus(isReloadError(e) ? RELOAD_HINT : `Ошибка: ${e.message}`, "err");
+    if (settings.tab === "pane-subs" || isReloadError(e)) setStatus(isReloadError(e) ? RELOAD_HINT : `Ошибка: ${e.message}`, "err");
   }
 }
 

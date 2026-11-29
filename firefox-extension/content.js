@@ -1,6 +1,7 @@
 // Мост между окном расширения (popup) и page.js, который живёт внутри страницы YouTube.
 const pending = new Map();
 let seq = 0;
+const pageCommands = new Set(["info", "transcript", "buffer-status", "buffer-set"]);
 
 window.addEventListener("message", (e) => {
   if (e.source !== window || e.data?.__ytt !== "res") return;
@@ -11,7 +12,7 @@ window.addEventListener("message", (e) => {
 });
 
 browser.runtime.onMessage.addListener((msg) => {
-  if (msg?.cmd !== "info" && msg?.cmd !== "transcript") return undefined; // dub-* — для dub.js
+  if (!pageCommands.has(msg?.cmd)) return undefined; // dub-* — для dub.js
   return new Promise((resolve) => {
     const id = `${++seq}-${Math.random()}`;
     const timer = setTimeout(() => {

@@ -14,6 +14,7 @@
   <nav id="tabs" class="tabs" hidden>
     <button id="tab-subs" class="tab active" data-pane="pane-subs">Субтитры</button>
     <button id="tab-dub" class="tab" data-pane="pane-dub">Озвучка</button>
+    <button id="tab-buffer" class="tab" data-pane="pane-buffer">Буфер</button>
   </nav>
 
   <section id="pane-subs" class="pane">
@@ -67,6 +68,14 @@
     <div class="row buttons">
       <button id="dubStart" class="primary">Озвучить</button>
       <button id="dubStop">Стоп</button>
+    </div>
+  </section>
+
+  <section id="pane-buffer" class="pane" hidden>
+    <p id="bufferState" class="hint" role="status">Измеряю буфер…</p>
+    <div class="row buttons">
+      <button id="bufferStart" class="primary" disabled>Догружать до 5 минут</button>
+      <button id="bufferStop" disabled>Выключить</button>
     </div>
   </section>
 
