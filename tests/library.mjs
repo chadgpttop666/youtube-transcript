@@ -278,6 +278,7 @@ test("план с приватным списком, toRef, переносом �
       get: async () => ({ url, status: "complete" }),
       remove: async () => {},
       async sendMessage(_, m) {
+        if (m.op === "ping") return {ready:true,url};
         if (m.op === "ready") return { data: true };
         if (m.op === "create") return { data: { playlistId: "PLnew" } };
         const r = m.id === "WL" ? rows : target;

@@ -79,7 +79,9 @@ export async function update(id, p, name) {
   const videos = new Map();
   for (const { key, ...v } of p.rows) {
     const { lists: _, ...prior } = index.get(v.id) || { status: "new" };
-    videos.set(v.id, { ...prior, ...visible(v) });
+    const merged = { ...prior, ...visible(v) };
+    if (v.available === false && prior.title) merged.title = prior.title;
+    videos.set(v.id, merged);
   }
   const rows = p.rows.map(({ id, key }) => ({ id, key }));
   if (!p.complete && old) {
@@ -93,6 +95,8 @@ export async function update(id, p, name) {
     complete: p.complete,
     editable: p.complete && p.editable,
     error: p.error,
+    received: p.rows.length,
+    unavailable: p.rows.filter((r) => r.available === false).length,
     time: Date.now(),
     added: [...videos.keys()].filter((k) => !index.has(k)).length,
     changed: JSON.stringify(rows) !== JSON.stringify(old?.rows),

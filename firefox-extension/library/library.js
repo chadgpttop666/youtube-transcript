@@ -69,7 +69,11 @@ function safe(fn) {
     try {
       await fn(e);
     } catch (err) {
-      notice(err.message);
+      notice(
+        /Receiving end|establish connection/i.test(err.message)
+          ? "Firefox потерял связь с расширением. Обновите вкладку библиотеки (F5) и проверьте доступ к www.youtube.com в about:addons."
+          : err.message,
+      );
       if (dlg.open) dlg.close();
       window.scrollTo(0, 0);
     }
@@ -165,8 +169,8 @@ async function task(op, data = {}) {
   $("#stop").hidden = false;
   try {
     await send(op, data);
-    if (![6, 7].includes(page)) await render();
   } finally {
+    if (![6, 7].includes(page)) await render();
     $("#stop").hidden = true;
   }
 }
@@ -258,6 +262,16 @@ function overview() {
   root.append(h("Плейлисты"));
   playlists();
 }
+function syncDetails(p) {
+  const details = [];
+  if (p.unavailable)
+    details.push("Недоступно по данным YouTube: " + p.unavailable);
+  if (!p.complete && p.rows.length > p.received)
+    details.push(
+      "Из предыдущей синхронизации: " + (p.rows.length - p.received),
+    );
+  return details.length ? " · " + details.join(" · ") : "";
+}
 function playlists() {
   if (page === 3) {
     const id = input("text");
@@ -281,6 +295,16 @@ function playlists() {
       ),
     );
   }
+  const incomplete = s.playlists.filter((p) => !p.complete);
+  if (incomplete.length)
+    root.append(
+      bar(
+        btn("Дозагрузить неполные списки (" + incomplete.length + ")", () =>
+          task("sync", { ids: incomplete.map((p) => p.id) }),
+        ),
+        small("Если отсутствует сам плейлист, обновите весь каталог."),
+      ),
+    );
   if (!s.playlists.length) return;
   root.append(
     table(
@@ -308,7 +332,8 @@ function playlists() {
           small(
             (p.editable ? "Изменение экспериментальное" : "Только чтение") +
               " · новых " +
-              p.added,
+              p.added +
+              syncDetails(p),
           ),
         ),
         new Date(p.time).toLocaleString("ru"),
@@ -376,7 +401,8 @@ function videos() {
           " · " +
           (p.complete ? "Синхронизирован" : "Частично · " + p.error) +
           " · " +
-          (p.editable ? "Изменения экспериментальные" : "Только чтение"),
+          (p.editable ? "Изменения экспериментальные" : "Только чтение") +
+          syncDetails(p),
       ),
       bar(
         btn("Субтитры списка", () => start(idsFor([pid]))),
@@ -537,6 +563,9 @@ function videos() {
         "div",
         "",
         link(v),
+        ...(v.available === false
+          ? [small("Недоступно по данным YouTube")]
+          : []),
         small([v.channel, time(v.duration)].filter(Boolean).join(" · ")),
         small(
           (v.tags || []).join(", ") +

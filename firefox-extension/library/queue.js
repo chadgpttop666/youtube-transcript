@@ -1,6 +1,13 @@
 import { get, write, state, update, visible } from "./db.js";
-import { wait, session, captions, check } from "./youtube.js";
-export const errors = ["temporary", "limit", "auth", "unavailable"];
+import { wait, session, captions, check, lost } from "./youtube.js";
+export const errors = [
+  "connection",
+  "timeout",
+  "temporary",
+  "limit",
+  "auth",
+  "unavailable",
+];
 export const labels = {
   new: "Не проверено",
   queued: "В очереди",
@@ -11,37 +18,103 @@ export const labels = {
   unavailable: "Недоступно",
   auth: "Нужен вход",
   temporary: "Ошибка",
+  connection: "Нет связи с вкладкой",
+  timeout: "Таймаут вкладки",
   limit: "Лимит запросов",
   cancelled: "Отменено",
 };
-export async function sync(ids, stop, report) {
-  let warning = "";
-  await session(async (api) => {
-    let lists = ids.map((id) => ({ id }));
+// Save discovered IDs before requesting their contents. An interrupted scan
+// can then resume without losing the tail of a large catalogue.
+async function rememberLists(lists) {
+  const known = new Set((await get("playlists")).map((p) => p.id));
+  const pending = lists
+    .filter((p) => !known.has(p.id))
+    .map(({ id, name }) => ({
+      id,
+      name: name || id,
+      rows: [],
+      complete: false,
+      editable: false,
+      error: "Ожидает синхронизации",
+      added: 0,
+      time: Date.now(),
+    }));
+  if (pending.length) await write({ playlists: pending });
+}
+
+export async function sync(ids, stop, report, open = session) {
+  let lists = ids.map((id) => ({ id })),
+    index = 0,
+    partial = 0,
+    warning = "";
+  const fatal = (error) => ["auth", "limit", lost].includes(error);
+  async function scan(api) {
     if (!lists.length) {
+      await report("Читаю каталог плейлистов…");
       const cat = await api.catalog();
+      if (cat.error === lost) {
+        await rememberLists(cat.rows);
+        throw Error(lost);
+      }
       lists = [
         ...new Map(
-          [...cat.rows, { id: "WL", name: "Смотреть позже" }].map((p) => [
+          [{ id: "WL", name: "Смотреть позже" }, ...cat.rows].map((p) => [
             p.id,
             p,
           ]),
         ).values(),
       ];
       if (!cat.complete) warning = "Каталог частичный. " + cat.error;
-      if (cat.error === "limit") throw Error("limit");
+      await rememberLists(lists);
+      if (fatal(cat.error)) throw Error(cat.error);
     }
-    for (const [i, l] of lists.entries()) {
-      if (stop()) break;
-      await report(`${i + 1}/${lists.length} · ${l.name || l.id}`);
-      const p = await api.read(l.id);
+    for (; index < lists.length; index++) {
+      if (stop()) return;
+      const l = lists[index];
+      await report(`${index + 1}/${lists.length} · ${l.name || l.id}`);
+      let p = await api.read(l.id);
+      // Ordinary playlist page as a read-only fallback for unrecognised browse
+      // responses. Never try another route on rate limits or access denial.
+      if (
+        !p.complete &&
+        !stop() &&
+        !fatal(p.error) &&
+        [
+          "Формат списка не распознан",
+          "Нет прогресса",
+          "Повтор страницы",
+        ].includes(p.error)
+      ) {
+        try {
+          const alt = await open((other) => other.read(l.id), stop, l.id);
+          if (
+            alt.rows.length >= p.rows.length &&
+            (alt.complete || alt.rows.length > p.rows.length)
+          )
+            p = alt;
+          if (fatal(alt.error)) p = { ...p, complete: false, error: alt.error };
+        } catch (e) {
+          if (fatal(e.message)) p.error = e.message;
+        }
+      }
       await update(l.id, p, l.name);
-      if (!p.complete)
-        warning = "Частичная синхронизация. Проверьте раздел «Плейлисты».";
-      if (["limit", "auth"].includes(p.error)) throw Error(p.error);
+      if (fatal(p.error)) throw Error(p.error);
+      if (!p.complete) partial++;
     }
-  }, stop);
-  return warning;
+  }
+  try {
+    await open(scan, stop);
+  } catch (e) {
+    if (e.message !== lost || stop()) throw e;
+    await report("Переподключаю рабочую вкладку…");
+    await open(scan, stop);
+  }
+  return [
+    warning,
+    partial ? "Неполных списков: " + partial + ". Откройте «Плейлисты»." : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 export async function enqueue(ids) {
   const s = await state();

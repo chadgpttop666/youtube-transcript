@@ -4,8 +4,11 @@
   async function request({ op, id, token, change, title }) {
     if (location.origin !== origin) throw Error("auth");
     const cfg = window.wrappedJSObject.ytcfg;
-    if (!cfg?.get("LOGGED_IN")) throw Error("auth");
+    if (cfg?.get("LOGGED_IN") == null) throw Error("transient");
+    if (!cfg.get("LOGGED_IN")) throw Error("auth");
     if (op === "ready") return true;
+    if (op === "initial" && !window.wrappedJSObject.ytInitialData)
+      throw Error("transient");
     if (op === "initial")
       return JSON.parse(JSON.stringify(window.wrappedJSObject.ytInitialData));
     const context = JSON.parse(JSON.stringify(cfg.get("INNERTUBE_CONTEXT")));
@@ -59,6 +62,7 @@
         signal: AbortSignal.timeout(25000),
       },
     );
+    if (res.status >= 500 || res.status === 408) throw Error("transient");
     if (!res.ok)
       throw Error(
         res.status === 429
@@ -75,12 +79,20 @@
   browser.runtime.onMessage.addListener((m, s) => {
     if (m?.cmd !== "library-session" || s.id !== browser.runtime.id || s.tab)
       return;
+    if (m.op === "ping") {
+      return Promise.resolve({
+        ready: document.readyState !== "loading",
+        url: location.href,
+      });
+    }
     return request(m).then(
       (data) => ({ data }),
       (e) => ({
-        error: ["limit", "auth"].includes(e.message)
+        error: ["limit", "auth", "transient"].includes(e.message)
           ? e.message
-          : "Ошибка запроса YouTube",
+          : ["TimeoutError", "NetworkError", "TypeError"].includes(e.name)
+            ? "transient"
+            : "Ошибка запроса YouTube",
       }),
     );
   });

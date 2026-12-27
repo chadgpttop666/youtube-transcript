@@ -20,9 +20,23 @@ export function parse(data, catalog = false, more = false) {
   const list =
     get("playlistVideoListRenderer") || get("playlistVideoListContinuation");
   const header = get("playlistHeaderRenderer");
-  const grid = get("gridContinuation") || get("richGridContinuation");
+  const grid =
+    get("gridContinuation") ||
+    get("richGridContinuation") ||
+    get("sectionListContinuation") ||
+    get("itemSectionContinuation");
+  const initialGrid =
+    get("richGridRenderer") ||
+    get("gridRenderer") ||
+    get("sectionListRenderer");
+  const continuation =
+    all.find((x) => x.appendContinuationItemsAction?.continuationItems?.length)
+      ?.appendContinuationItemsAction ||
+    all.find((x) => x.reloadContinuationItemsCommand?.continuationItems?.length)
+      ?.reloadContinuationItemsCommand;
   const root = more
-    ? get("continuationItems") ||
+    ? continuation?.continuationItems ||
+      get("continuationItems") ||
       list?.contents ||
       grid?.items ||
       grid?.contents
@@ -32,46 +46,84 @@ export function parse(data, catalog = false, more = false) {
         get("sectionListRenderer")?.contents
       : list?.contents;
   check(
-    Array.isArray(root) && !all.some((x) => x.alertRenderer?.type === "ERROR"),
-    "Список недоступен или формат изменился",
+    !all.some(
+      (x) =>
+        x.alertRenderer?.type === "ERROR" ||
+        x.alertWithButtonRenderer?.type === "ERROR",
+    ),
+    "YouTube сообщил об ошибке доступа к списку",
   );
+  check(Array.isArray(root), "Формат списка не распознан");
   const rows = [];
-  let next = (list || grid)?.continuations?.[0]?.nextContinuationData
-    ?.continuation;
+  let skipped = 0,
+    noId = 0;
+  const warning = all
+    .map((n) => n.alertRenderer || n.alertWithButtonRenderer)
+    .find(
+      (a) =>
+        a &&
+        /unavailable videos|videos are hidden|недоступн.{0,30}(?:видео|ролик)|скрыт.{0,20}видео/i.test(
+          str(a.text),
+        ),
+    );
+  const countText = str(header?.numVideosText).replace(/[\s.,]/g, "");
+  const countMatch = countText.match(
+    /^(\d+)(?:videos?|видео|ролик(?:а|ов)?)?$/i,
+  );
+  let next = (list || grid || initialGrid)?.continuations?.[0]
+    ?.nextContinuationData?.continuation;
   for (const n of nodes(root)) {
     const c = n.continuationItemRenderer;
     if (c) {
       next =
         c.continuationEndpoint?.continuationCommand?.token ||
         c.button?.buttonRenderer?.command?.continuationCommand?.token;
-      check(next);
+      if (typeof next !== "string" || !next) {
+        next = undefined;
+        skipped++;
+      }
     }
     if (catalog) {
       const p =
-        n.gridPlaylistRenderer || n.playlistRenderer || n.lockupViewModel;
+        n.gridPlaylistRenderer ||
+        n.playlistRenderer ||
+        n.compactPlaylistRenderer ||
+        n.lockupViewModel;
       if (!p || (p.contentType && !p.contentType.includes("PLAYLIST")))
         continue;
-      const id = p.playlistId || p.contentId;
+      const endpoint =
+        p.navigationEndpoint ||
+        p.rendererContext?.commandContext?.onTap?.innertubeCommand;
+      const browse = endpoint?.browseEndpoint?.browseId;
+      const id =
+        p.playlistId ||
+        p.contentId ||
+        endpoint?.watchEndpoint?.playlistId ||
+        (browse?.startsWith("VL") && browse.slice(2));
       if (typeof id === "string" && listID.test(id))
         rows.push({
           id,
           name:
             str(p.title || p.metadata?.lockupMetadataViewModel?.title) || id,
         });
+      else skipped++;
     } else {
       const p = n.playlistVideoRenderer;
       if (!p) continue;
-      check(
-        typeof p.videoId === "string" && videoID.test(p.videoId),
-        "Запись без ID",
-      );
+      if (typeof p.videoId !== "string" || !videoID.test(p.videoId)) {
+        noId++;
+        continue;
+      }
       const by = p.shortBylineText || p.longBylineText;
-      const key =
+      let key =
         p.setVideoId ||
         p.playlistSetVideoId ||
         [...nodes(p.menu)].find((x) => x.action === "ACTION_REMOVE_VIDEO")
           ?.setVideoId;
-      check(!key || typeof key === "string", "Неверный ключ записи");
+      if (key && typeof key !== "string") {
+        skipped++;
+        key = undefined;
+      }
       rows.push({
         id: p.videoId,
         key,
@@ -79,32 +131,43 @@ export function parse(data, catalog = false, more = false) {
         channel: str(by),
         channelId: by?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId,
         duration: p.lengthSeconds ? Number(p.lengthSeconds) : undefined,
-        available: p.isPlayable,
+        available:
+          p.isPlayable === false ||
+          p.unplayableText ||
+          /^\[(?:Private video|Deleted video|Видео удалено|Удаленное видео|Удалённое видео|Видео с ограниченным доступом)\]$/i.test(
+            str(p.title),
+          )
+            ? false
+            : p.isPlayable,
       });
     }
   }
   if (!catalog)
-    check(
-      root.every((x) => x.playlistVideoRenderer || x.continuationItemRenderer),
-      "Неизвестный тип записи. Список неполный.",
-    );
+    skipped += root.filter(
+      (x) => !x?.playlistVideoRenderer && !x?.continuationItemRenderer,
+    ).length;
   if (catalog && root.length)
     check(rows.length || next, "Формат каталога не распознан");
   return {
     rows,
+    skipped,
+    noId,
+    hidden: !!warning,
     next,
     editable: list?.isEditable === true || header?.isEditable === true,
     name: get("playlistMetadataRenderer")?.title || str(header?.title),
-    count: /^\d+$/.test(str(header?.numVideosText))
-      ? Number(str(header.numVideosText))
-      : undefined,
+    count: countMatch ? Number(countMatch[1]) : undefined,
   };
 }
 export async function collect(read, catalog = false, stop = () => false) {
   const tokens = new Set(),
     seen = new Set(),
     out = { rows: [], complete: false };
-  let token;
+  let token,
+    skipped = 0,
+    ambiguous = false,
+    emptyPages = 0;
+  out.noId = 0;
   try {
     for (let i = 0; i < 500; i++) {
       check(!stop(), "Отменено");
@@ -117,18 +180,53 @@ export async function collect(read, catalog = false, stop = () => false) {
         });
       check(!stop(), "Отменено");
       const before = seen.size;
-      if (!catalog && i && p.rows.some((r) => !r.key && seen.has(r.id)))
-        throw Error("Неоднозначная граница страниц");
+      skipped += p.skipped;
+      out.noId += p.noId;
+      out.hidden ||= p.hidden;
       for (const r of p.rows) {
         const k = r.key || r.id;
-        if (!seen.has(k) || (!catalog && !r.key)) out.rows.push(r);
+        if (!catalog && seen.has(k)) {
+          ambiguous = true;
+          if (r.key) continue;
+        }
+        if (!catalog || !seen.has(k)) out.rows.push(r);
         seen.add(k);
       }
-      check(seen.size > before || (!i && !p.next), "Нет прогресса");
+      // One page can consist entirely of deleted entries without a video ID.
+      if (
+        seen.size === before &&
+        p.next &&
+        (p.noId || p.skipped) &&
+        !p.rows.length
+      ) {
+        check(++emptyPages <= 2, "Нет прогресса");
+      } else {
+        check(
+          seen.size > before || (!p.next && (!i || p.noId)),
+          "Нет прогресса",
+        );
+        emptyPages = 0;
+      }
       if (!p.next) {
+        const issues = [];
+        if (out.noId)
+          issues.push(
+            "Записей без ID: " +
+              out.noId +
+              ". Возможно, видео удалены или закрыты.",
+          );
+        if (out.hidden)
+          issues.push("YouTube сообщил о скрытых недоступных видео.");
+        if (skipped) issues.push("Не распознано записей: " + skipped);
+        check(!issues.length, issues.join(" "));
+        check(!ambiguous, "Повторяющиеся записи. Проверьте порядок на сайте.");
         check(
           out.count == null || out.count === out.rows.length,
-          "Неполный список",
+          "Получено " +
+            out.rows.length +
+            " из " +
+            out.count +
+            ". Возможно, часть видео скрыта или удалена.",
         );
         out.complete = true;
         return out;
@@ -187,66 +285,162 @@ export async function transfer(api, a, stop = () => false) {
   }
   return added;
 }
-export async function working(path, fn) {
-  const url = "https://www.youtube.com/" + path;
-  const tab = await browser.tabs.create({ url, active: false });
+const disconnected = (e) =>
+  /Receiving end|establish connection|message port closed|No tab with id|Invalid tab ID|disconnected port/i.test(
+    e?.message || "",
+  );
+export const lost =
+  "Нет связи с рабочей вкладкой. Проверьте доступ расширения к www.youtube.com в Firefox и обновите вкладку библиотеки.";
+function samePage(actual, target) {
+  if (!actual) return false;
+  const u = new URL(actual);
+  return (
+    u.origin === target.origin &&
+    u.pathname === target.pathname &&
+    u.searchParams.get("v") === target.searchParams.get("v") &&
+    u.searchParams.get("list") === target.searchParams.get("list")
+  );
+}
+
+// Firefox can report complete for the initial document before content scripts run.
+// Confirm the top frame itself is ready, including after a navigation.
+export async function working(path, fn, stop = () => false) {
+  if (
+    browser.permissions &&
+    !(await browser.permissions.contains({
+      origins: ["https://www.youtube.com/*"],
+    }))
+  )
+    throw Error(
+      "В Firefox откройте about:addons → расширение → Разрешения и разрешите доступ к www.youtube.com.",
+    );
+  const target = new URL("https://www.youtube.com/" + path);
+  const tab = await browser.tabs.create({ url: target.href, active: false });
+  const post = (msg) => browser.tabs.sendMessage(tab.id, msg, { frameId: 0 });
+  async function ready() {
+    let absent = 0;
+    for (let i = 0; i < 100; i++) {
+      check(!stop(), "Отменено");
+      const t = await browser.tabs.get(tab.id);
+      if (t.url && t.url !== "about:blank" && !samePage(t.url, target))
+        throw Error("Адрес страницы изменился. Проверьте вход в YouTube.");
+      if (samePage(t.url, target)) {
+        try {
+          const info = await post({ cmd: "library-session", op: "ping" });
+          if (info?.ready && samePage(info.url, target)) return;
+          if (!info) absent++;
+        } catch (e) {
+          if (!disconnected(e)) throw e;
+          absent++;
+        }
+        if (absent >= 12 && t.status === "complete") throw Error(lost);
+      }
+      await wait(300);
+    }
+    throw Error(absent ? lost : "Таймаут YouTube");
+  }
+  async function send(msg) {
+    const read =
+      msg.cmd === "library-captions" ||
+      ["initial", "browse", "ready"].includes(msg.op);
+    for (let n = 0; ; n++) {
+      check(!stop(), "Отменено");
+      try {
+        const res = await post(msg);
+        if (res != null) return res;
+      } catch (e) {
+        if (!disconnected(e)) throw e;
+      }
+      if (!read)
+        throw Error(
+          "Связь прервалась во время изменения. Проверьте результат в YouTube перед повтором.",
+        );
+      if (n >= 1) throw Error(lost);
+      await wait(600);
+      await ready();
+    }
+  }
   try {
     await browser.tabs.update(tab.id, { muted: true });
-    for (let i = 0; i < 100; i++) {
-      await wait(300);
-      const t = await browser.tabs.get(tab.id);
-      check(
-        !t.url || t.url === url || t.url === "about:blank",
-        "Проверьте вход в YouTube и адрес вкладки",
-      );
-      if (t.url === url && t.status === "complete") {
-        const send = (msg) =>
-          browser.tabs.sendMessage(tab.id, msg, { frameId: 0 });
-        return await fn(send);
-      }
-    }
-    throw Error("Таймаут YouTube");
+    await ready();
+    return await fn(send);
+  } catch (e) {
+    if (disconnected(e)) throw Error(lost);
+    throw e;
   } finally {
     const t = await browser.tabs.get(tab.id).catch(() => null);
-    if (t?.url === url) await browser.tabs.remove(tab.id).catch(() => {});
+    if (samePage(t?.url, target))
+      await browser.tabs.remove(tab.id).catch(() => {});
   }
 }
-export function session(fn, stop = () => false) {
-  return working("feed/playlists", async (send) => {
-    async function call(op, fields = {}) {
-      check(!stop(), "Отменено");
-      await wait(650);
-      check(!stop(), "Отменено");
-      const r = await send({ cmd: "library-session", op, ...fields });
-      check(r?.data, r?.error || "Нет ответа от YouTube");
-      return r.data;
-    }
-    await call("ready");
-    const api = {
-      catalog: () =>
-        collect(
-          (token) => (token ? call("browse", { token }) : call("initial")),
-          true,
-          stop,
-        ),
-      read: (id) =>
-        collect((token) => call("browse", { id, token }), false, stop),
-      async full(id) {
-        const p = await api.read(id);
-        check(p.complete, p.error);
-        return p;
-      },
-      edit: (id, change) => call("edit", { id, change }),
-      async create(title) {
-        const id = (await call("create", { title })).playlistId;
-        check(listID.test(id || ""));
-        return id;
-      },
-    };
-    return fn(api);
-  });
+export function session(fn, stop = () => false, pageId = null) {
+  check(pageId === null || listID.test(pageId), "Некорректный ID");
+  return working(
+    pageId ? "playlist?list=" + pageId : "feed/playlists",
+    async (send) => {
+      async function call(op, fields = {}) {
+        check(!stop(), "Отменено");
+        await wait(650);
+        check(!stop(), "Отменено");
+        const request = { cmd: "library-session", op, ...fields };
+        let r = await send(request);
+        if (
+          ["initial", "browse", "ready"].includes(op) &&
+          r?.error === "transient"
+        ) {
+          await wait(1800);
+          check(!stop(), "Отменено");
+          r = await send(request);
+        }
+        if (r?.error === "transient")
+          throw Error("Временная ошибка чтения YouTube");
+        check(r?.data, r?.error || "Нет ответа от YouTube");
+        return r.data;
+      }
+      await call("ready");
+      const api = {
+        catalog: () =>
+          collect(
+            (token) => (token ? call("browse", { token }) : call("initial")),
+            true,
+            stop,
+          ),
+        read: (id) =>
+          collect(
+            (token) =>
+              !token && pageId === id
+                ? call("initial")
+                : call("browse", { id, token }),
+            false,
+            stop,
+          ),
+        async full(id) {
+          const p = await api.read(id);
+          check(p.complete, p.error);
+          return p;
+        },
+        edit: (id, change) => call("edit", { id, change }),
+        async create(title) {
+          const id = (await call("create", { title })).playlistId;
+          check(listID.test(id || ""));
+          return id;
+        },
+      };
+      return fn(api);
+    },
+    stop,
+  );
 }
 export async function captions(id) {
+  try {
+    return await readCaptions(id);
+  } catch (e) {
+    if (e.message === lost) throw Error("connection");
+    if (e.message === "Таймаут YouTube") throw Error("timeout");
+    throw e;
+  }
+}
+async function readCaptions(id) {
   check(videoID.test(id));
   return working("watch?v=" + id, async (send) => {
     const r = await send({ cmd: "library-captions" });
