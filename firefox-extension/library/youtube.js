@@ -239,7 +239,12 @@ export function parse(data, catalog = false, more = false) {
     count: countMatch ? Number(countMatch[1]) : undefined,
   };
 }
-export async function collect(read, catalog = false, stop = () => false) {
+export async function collect(
+  read,
+  catalog = false,
+  stop = () => false,
+  onPage,
+) {
   const tokens = new Set(),
     seen = new Set(),
     out = { rows: [], complete: false };
@@ -322,6 +327,7 @@ export async function collect(read, catalog = false, stop = () => false) {
       token = p.next;
       check(!tokens.has(token), "Повтор страницы");
       tokens.add(token);
+      await onPage?.(out.pages, out.rows.length, out.count);
     }
     throw Error("Предел страниц");
   } catch (e) {
@@ -524,6 +530,7 @@ export function session(
                 : call("browse", { id, token }),
             false,
             stop,
+            options.onPage,
           ),
         async full(id) {
           const p = await api.read(id);

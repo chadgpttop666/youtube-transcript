@@ -45,6 +45,53 @@ const icons = [
   "M3 11a9 9 0 1 1 2 7 M3 4v7h6 M12 7v5l3 2",
   "M3 6h6m4 0h8M3 17h12m4 0h2M9 4h4v4H9zM15 15h4v4h-4z",
 ];
+const paths = {
+  sync: "M20 11a8 8 0 0 0-14-4L3 10m0-6v6h6m-5 3a8 8 0 0 0 14 4l3-3m0 6v-6h-6",
+  journal: "M7 3h12v18H5V3h2M3 7h4m-4 5h4m-4 5h4m4-10h4m-4 5h4m-4 5h2",
+  moon: "M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z",
+  sun: "M12 7a5 5 0 1 0 .01 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4",
+  close: "M6 6l12 12M6 18 18 6",
+  search: "M10.5 3a7.5 7.5 0 1 0 .01 0M16 16l5 5",
+  video: "M6 4h12q4 0 4 4v8q0 4-4 4H6q-4 0-4-4V8q0-4 4-4M10 9l5 3-5 3Z",
+  list: "M3 5h18M3 10h10M3 15h8M16 12l6 4-6 4Z",
+  captions:
+    "M5 4h14q3 0 3 3v10q0 3-3 3H5q-3 0-3-3V7q0-3 3-3M10 10H7v4h3m7-4h-3v4h3",
+  done: "M5 12l4 4L19 6",
+  info: "M12 2a10 10 0 1 0 .01 0M12 11v5m0-9v.3",
+  arrow: "M5 12h14m-6-6 6 6-6 6",
+  plus: "M5 12h14M12 5v14",
+  sliders: "M4 7h9m4 0h3m-7-3v6M4 17h3m4 0h9M8 14v6",
+};
+function glyph(key) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const path = document.createElementNS(ns, "path");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  path.setAttribute("d", paths[key] || icons[key]);
+  svg.append(path);
+  return svg;
+}
+function action(key, label, fn, cls = "") {
+  const b = btn(label, fn, cls);
+  if (cls === "icon") {
+    b.textContent = "";
+    b.title = label;
+    b.setAttribute("aria-label", label);
+  }
+  b.prepend(glyph(key));
+  return b;
+}
+const fmt = (n) => n.toLocaleString("ru-RU");
+const date = (value) =>
+  new Date(value).toLocaleString("ru-RU", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+let playlistQuery = "",
+  onlyPartial = false;
 let s,
   page = 0,
   pid,
@@ -148,47 +195,62 @@ function download(filename, data) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 function theme(v) {
   localStorage.theme = v;
-  document.documentElement.dataset.theme =
-    v === "system"
-      ? matchMedia("(prefers-color-scheme: dark)").matches
-        ? "dark"
-        : "light"
-      : v;
+  const dark = v === "system" ? systemTheme.matches : v === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const toggle = $("#theme");
+  toggle.replaceChildren(glyph(dark ? "sun" : "moon"));
+  toggle.title = dark ? "Светлая тема" : "Тёмная тема";
+  toggle.setAttribute("aria-label", toggle.title);
 }
 theme(localStorage.theme || "system");
+systemTheme.onchange = () => {
+  if (localStorage.theme === "system") theme("system");
+};
+$("#theme").onclick = safe(() => {
+  theme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  if (page === 9) return render();
+});
+$("#version").textContent = "Версия " + browser.runtime.getManifest().version;
+$("#close").append(glyph("close"));
+$("#journal").prepend(glyph("journal"));
+$("#journal").title = "Журнал синхронизации";
+$("#journal").onclick = safe(syncJournal);
 pages.forEach((name, i) => {
-  const b = btn(name, () => go(i)),
-    ns = "http://www.w3.org/2000/svg",
-    svg = document.createElementNS(ns, "svg"),
-    path = document.createElementNS(ns, "path");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  path.setAttribute("d", icons[i]);
-  svg.append(path);
-  b.prepend(svg);
-  $("nav").append(b);
+  const group = { 0: "Медиатека", 5: "Инструменты", 8: "Система" }[i];
+  if (group) $("nav").append(small(group));
+  $("nav").append(action(i, name, () => go(i)));
 });
 const send = (op, data = {}) =>
   browser.runtime.sendMessage({ cmd: "library", op, ...data });
 async function task(op, data = {}) {
   notice();
+  check($("#stop").hidden, "Дождитесь завершения операции");
   $("#stop").hidden = false;
+  $("#sync").disabled = true;
+  $("#activity").textContent =
+    op === "sync" ? "Подключаюсь к YouTube…" : "Выполняю задачу…";
   try {
     if (op === "sync") await requestSync(send, data.ids);
     else await send(op, data);
   } finally {
-    if (![6, 7].includes(page)) await render();
     $("#stop").hidden = true;
+    $("#sync").disabled = false;
+    await activity();
+    if (![6, 7].includes(page)) await render();
   }
 }
 $("#stop").onclick = safe(() => send("stop"));
 $("#sync").onclick = safe(() => task("sync", { ids: pid ? [pid] : [] }));
-function go(i, id) {
+function go(i, id, preset = "") {
   page = i;
   pid = i === 1 ? "WL" : id;
   offset = 0;
-  search = filter = sort = "";
+  search = sort = playlistQuery = "";
+  onlyPartial = false;
+  filter = preset;
   selected.clear();
   chosen.clear();
   notice();
@@ -202,10 +264,21 @@ async function render() {
   s = data;
   root.replaceChildren();
   $("h1").textContent = s.lists.get(pid)?.name || pages[page];
-  $("#sync").textContent = pid ? "Обновить список" : "Синхронизировать";
-  document
-    .querySelectorAll("nav button")
-    .forEach((b, i) => b.classList.toggle("active", i === page));
+  $("#sync").replaceChildren(
+    glyph("sync"),
+    pid ? "Обновить список" : "Синхронизировать",
+  );
+  const updated = pid
+    ? s.lists.get(pid)?.time
+    : s.playlists.reduce((t, p) => Math.max(t, p.time || 0), 0);
+  $("#updated").textContent = updated ? "Обновлено " + date(updated) : "";
+  $("#updated").title = "Последнее обновление данных плейлистов";
+  document.title = $("h1").textContent + " · Библиотека YouTube";
+  document.querySelectorAll("nav button").forEach((b, i) => {
+    b.classList.toggle("active", i === page);
+    if (i === page) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   await [
     overview,
     videos,
@@ -220,54 +293,82 @@ async function render() {
   ][page]();
 }
 function overview() {
-  const vs = s.videos,
-    count = (...states) => vs.filter((v) => states.includes(v.status)).length;
+  const vs = s.videos;
+  if (!vs.length && !s.playlists.length) {
+    root.append(
+      el(
+        "div",
+        "welcome",
+        el(
+          "div",
+          "art",
+          el("span", "", glyph("list")),
+          el("span", "", glyph("video")),
+          el("span", "", glyph("captions")),
+        ),
+        h("Соберите свою видеотеку"),
+        el(
+          "p",
+          "",
+          "Войдите в YouTube в этом профиле Firefox. Загрузите все плейлисты или начните со списка «Смотреть позже».",
+        ),
+        bar(
+          action(
+            "list",
+            "Загрузить все плейлисты",
+            () => task("sync", { ids: [] }),
+            "accent",
+          ),
+          action(1, "Смотреть позже", () => task("sync", { ids: ["WL"] })),
+        ),
+        btn("Добавить плейлист по ссылке", () => go(3), "text-btn"),
+      ),
+    );
+    return;
+  }
+  const count = (...states) =>
+    vs.filter((v) => states.includes(v.status)).length;
+  const ready = count("manual", "auto");
   const stats = [
-    ["Всего видео", vs.length],
-    ["Плейлисты", s.playlists.length],
-    ["С субтитрами", count("manual", "auto")],
-    ["Без субтитров", count("missing")],
-    ["Не проверено", count("new", "queued", "loading", "cancelled")],
-    ["Длительность", time(vs.reduce((n, v) => n + (v.duration || 0), 0))],
+    ["video", "Всего видео", vs.length, () => go(2)],
+    ["list", "Плейлисты", s.playlists.length, () => go(3)],
+    ["captions", "С субтитрами", ready, () => go(2, undefined, "saved")],
+    [4, "Без субтитров", count("missing"), () => go(4)],
   ];
   root.append(
     el(
       "div",
       "stats",
-      ...stats.map(([k, v]) => el("div", "", small(k), el("strong", "", v))),
+      ...stats.map(([key, title, value, fn]) => {
+        const tile = btn("", fn);
+        tile.append(
+          el("span", "stat-icon", glyph(key)),
+          el("span", "", small(title), el("strong", "", fmt(value))),
+        );
+        return tile;
+      }),
     ),
   );
-  if (!vs.length)
-    root.append(
-      box(
-        h("Подключите библиотеку YouTube"),
-        el(
-          "p",
-          "",
-          "Войдите на youtube.com в этом профиле Firefox. Расширение откроет рабочую вкладку и сохранит списки на устройстве.",
-        ),
-        bar(
-          btn(
-            "Загрузить «Смотреть позже»",
-            () => task("sync", { ids: ["WL"] }),
-            "accent",
-          ),
-          btn("Все плейлисты", () => task("sync", { ids: [] })),
-        ),
+  if (vs.length) {
+    const seconds = vs.reduce((n, v) => n + (v.duration || 0), 0);
+    const duration = seconds ? time(seconds) : "Длительность неизвестна";
+    const unchecked = count("new", "queued", "loading", "cancelled");
+    const summary = el(
+      "div",
+      "summary",
+      el("span", "", glyph(1), duration || "—"),
+      btn(
+        "Не проверено · " + fmt(unchecked),
+        () => go(2, undefined, "unchecked"),
+        "text-btn",
       ),
+      action(5, "Загрузить субтитры", () => start(vs.map((v) => v.id))),
+      action(6, "Экспорт для ИИ", () => exportFor([])),
     );
-  else
-    root.append(
-      bar(
-        btn("Загрузить субтитры всех видео", () => start(vs.map((v) => v.id))),
-        btn("Подготовить экспорт", () => exportFor([])),
-        btn("Все видео", () => go(2)),
-      ),
-      small(
-        "Длительность учитывает только известные значения. Видео в нескольких списках учитывается один раз.",
-      ),
-    );
-  root.append(h("Плейлисты"));
+    summary.firstChild.title = "Общая длительность видео с известным временем";
+    summary.children[2].title = "Загрузить субтитры всех видео библиотеки";
+    root.append(summary);
+  }
   playlists();
 }
 function syncDetails(p) {
@@ -643,84 +744,194 @@ function manageList(p) {
 }
 
 function playlists() {
-  if (page === 3) {
+  const full = page === 3;
+  const lists = s.playlists;
+  const incomplete = lists.filter((p) => !p.complete);
+  const selection = bar();
+  selection.hidden = true;
+  function showSelection() {
+    selection.hidden = !chosen.size;
+    selection.replaceChildren(
+      small("Выбрано " + chosen.size),
+      action("captions", "Субтитры выбранных", () =>
+        start(idsFor([...chosen])),
+      ),
+      action(6, "Экспорт выбранных", () => exportFor([...chosen])),
+      btn("Снять выбор", () => {
+        chosen.clear();
+        draw();
+      }),
+    );
+  }
+  if (full) {
     const id = input("text");
-    id.placeholder = "ID или ссылка на плейлист";
+    id.placeholder = "Ссылка на плейлист или его ID";
+    id.setAttribute("aria-label", id.placeholder);
+    const load = () => {
+      const key = id.value.includes("?")
+        ? new URL(id.value).searchParams.get("list")
+        : id.value.trim();
+      check(listID.test(key || ""), "Проверьте ссылку или ID плейлиста");
+      return task("sync", { ids: [key] });
+    };
+    id.onkeydown = safe((e) => {
+      if (e.key === "Enter") return load();
+    });
     root.append(
-      bar(
+      el(
+        "div",
+        "add-list tools",
         id,
-        btn("Загрузить по ID", () => {
-          const key = id.value.includes("?")
-            ? new URL(id.value).searchParams.get("list")
-            : id.value.trim();
-          check(listID.test(key || ""), "Проверьте ID");
-          return task("sync", { ids: [key] });
-        }),
-        btn("Субтитры выбранных", () => start(idsFor([...chosen]))),
-        btn("Экспорт выбранных", () => {
-          check(chosen.size, "Выберите списки");
-          return exportFor([...chosen]);
-        }),
-        btn("Создать плейлист", () => newList([])),
+        action(5, "Загрузить", load),
+        action("plus", "Создать плейлист", () => newList([])),
       ),
     );
   }
-  root.append(
-    bar(
-      btn("Журнал синхронизации", syncJournal),
-      btn("Скорость синхронизации", () => go(9)),
-    ),
+  const heading = el(
+    "div",
+    "list-head",
+    h(full ? "Мои плейлисты" : "Плейлисты"),
+    el("span", "total", fmt(lists.length)),
+    action("sliders", "Скорость синхронизации", () => go(9), "icon"),
   );
-  const incomplete = s.playlists.filter((p) => !p.complete);
-  if (incomplete.length)
+  if (!full) {
+    const more = btn("Все плейлисты", () => go(3), "text-btn");
+    more.append(glyph("arrow"));
+    heading.append(more);
+  }
+  root.append(heading);
+  if (!lists.length) {
     root.append(
-      bar(
-        btn("Дозагрузить неполные списки (" + incomplete.length + ")", () =>
-          task("sync", { ids: incomplete.map((p) => p.id) }),
-        ),
-        small("Если отсутствует сам плейлист, обновите весь каталог."),
+      el(
+        "p",
+        "muted",
+        "Загрузите плейлист по ссылке или синхронизируйте библиотеку с YouTube.",
       ),
     );
-  if (!s.playlists.length) return;
-  root.append(
-    table(
-      ["Список", "Видео", "Состояние", "Обновлено", "Действия"],
-      s.playlists.map((p) => [
-        bar(
-          ...(page === 3
-            ? [
-                tick("", chosen.has(p.id), (on) =>
-                  on ? chosen.add(p.id) : chosen.delete(p.id),
-                ),
-              ]
-            : []),
-          btn(p.name, () => go(p.id === "WL" ? 1 : 3, p.id)),
-        ),
-        p.rows.length,
-        el(
-          "div",
-          p.complete ? "ok" : "bad",
-          p.complete
-            ? p.changed
-              ? "Обновлён"
-              : "Синхронизирован"
-            : "Частично · " + p.error,
-          small(
-            (p.editable ? "Изменение экспериментальное" : "Только чтение") +
-              " · новых " +
-              p.added +
-              syncDetails(p),
-          ),
-        ),
-        new Date(p.time).toLocaleString("ru"),
-        bar(
-          btn("Управление", () => manageList(p)),
-          btn("Субтитры", () => start(idsFor([p.id]))),
-          btn("Экспорт", () => exportFor([p.id])),
-        ),
-      ]),
+    return;
+  }
+  const query = input("search", playlistQuery);
+  query.placeholder = "Поиск по плейлистам";
+  query.setAttribute("aria-label", query.placeholder);
+  const all = btn("Все", () => {
+    onlyPartial = false;
+    draw();
+  });
+  const partial = btn("Неполные · " + incomplete.length, () => {
+    onlyPartial = true;
+    draw();
+  });
+  if (!incomplete.length) onlyPartial = false;
+  const controls = el(
+    "div",
+    "filters tools",
+    el("div", "search", glyph("search"), query),
+  );
+  if (incomplete.length) {
+    const retry = action(
+      "sync",
+      "Дозагрузить неполные списки",
+      () => task("sync", { ids: incomplete.map((p) => p.id) }),
+      "retry",
+    );
+    controls.append(el("div", "segments", all, partial), retry);
+  }
+  const results = el("div", "list-rows");
+  query.oninput = () => {
+    playlistQuery = query.value;
+    draw();
+  };
+  function draw() {
+    for (const [b, active] of [
+      [all, !onlyPartial],
+      [partial, onlyPartial],
+    ]) {
+      b.setAttribute("aria-pressed", active);
+    }
+    const term = playlistQuery.toLowerCase().trim();
+    const filtered = (onlyPartial ? incomplete : lists).filter((p) =>
+      (p.name + " " + p.id).toLowerCase().includes(term),
+    );
+    results.replaceChildren(
+      ...filtered.map((p) => playlistRow(p, full, showSelection)),
+    );
+    if (!filtered.length)
+      results.append(el("p", "empty", "Плейлисты не найдены"));
+    if (full) showSelection();
+  }
+  root.append(el("div", "collection", controls, selection, results));
+  draw();
+}
+function playlistRow(p, full, showSelection) {
+  const row = el("div", "playlist");
+  if (full) {
+    const pick = input("checkbox");
+    pick.checked = chosen.has(p.id);
+    pick.setAttribute("aria-label", "Выбрать " + p.name);
+    pick.onchange = () => {
+      if (pick.checked) chosen.add(p.id);
+      else chosen.delete(p.id);
+      showSelection();
+    };
+    row.append(pick);
+  }
+  const cover = el("span", "cover", glyph(p.id === "WL" ? 1 : "list"));
+  const tone = [...p.id].reduce((n, c) => n + c.charCodeAt(0), 0) % 6;
+  cover.dataset.tone = p.id === "WL" ? "watch" : tone;
+  const open = btn("", () => go(p.id === "WL" ? 1 : 3, p.id), "open-list");
+  const count = fmt(p.rows.length) + " видео";
+  open.title = p.editable ? "Изменения экспериментальные" : "Только чтение";
+  open.append(
+    cover,
+    el(
+      "span",
+      "list-title",
+      el("b", "", p.name),
+      small(count + (p.added ? " · +" + fmt(p.added) + " новых" : "")),
     ),
   );
+  const state = el(
+    "span",
+    p.complete ? "pill ok" : "pill pending",
+    glyph(p.complete ? "done" : "info"),
+    p.complete ? "Загружен" : "Частично",
+  );
+  const info = el("div", "list-status", state);
+  const received = p.received ?? p.rows.length;
+  if (!p.complete && p.expected != null)
+    info.append(small(fmt(received) + " из " + fmt(p.expected)));
+  const update = action(
+    "sync",
+    "Обновить список",
+    () => task("sync", { ids: [p.id] }),
+    "icon",
+  );
+  row.append(
+    open,
+    info,
+    el("small", "date", date(p.time)),
+    el(
+      "div",
+      "tools",
+      update,
+      action(
+        "captions",
+        "Загрузить субтитры",
+        () => start(idsFor([p.id])),
+        "icon",
+      ),
+      action(6, "Экспорт", () => exportFor([p.id]), "icon"),
+      btn("Управление", () => manageList(p)),
+    ),
+  );
+  const details = [
+    !p.complete && (labels[p.error] || p.error),
+    syncDetails(p).replace(/^ · /, ""),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (details) row.append(el("small", "reason", details));
+  return row;
 }
 function idsFor(ids) {
   return [
@@ -765,7 +976,7 @@ function videos() {
       : s.videos;
   const q = input("search", search);
   q.placeholder = "Название, канал, ID или тег";
-  const result = el("div", "");
+  const result = el("div", "video-results");
   const selectedIDs = () => {
     check(selected.size, "Выберите видео");
     return [...selected];
@@ -813,6 +1024,8 @@ function videos() {
         {
           "": "Все статусы",
           ...labels,
+          saved: "С субтитрами",
+          unchecked: "Все непроверенные",
           review: "На проверку",
           checked: "Проверено вручную",
         },
@@ -841,37 +1054,36 @@ function videos() {
       }),
     ),
   );
-  root.append(
-    bar(
-      count,
-      btn("Выбрать все найденные", () => {
-        matches().forEach((v) => selected.add(v.id));
-        draw();
-      }),
-      btn("Снять", () => {
-        selected.clear();
-        draw();
-      }),
-      btn("Субтитры", () => start(selectedIDs())),
-      btn("Экспорт", () => exportFor([], selectedIDs())),
-      btn("Копировать в…", () => target(selectedIDs(), false)),
-      btn("Новый плейлист", () => newList(selectedIDs())),
-      ...(p?.editable
-        ? [
-            btn("Переместить в…", () => target(selectedIDs(), true)),
-            btn("Убрать из списка", () =>
-              prepare(
-                selectedIDs().map((videoId) => ({
-                  action: "remove_video",
-                  from: pid,
-                  videoId,
-                })),
-              ),
+  const bulk = bar(
+    count,
+    btn("Выбрать все найденные", () => {
+      matches().forEach((v) => selected.add(v.id));
+      draw();
+    }),
+    btn("Снять", () => {
+      selected.clear();
+      draw();
+    }),
+    btn("Субтитры", () => start(selectedIDs())),
+    btn("Экспорт", () => exportFor([], selectedIDs())),
+    btn("Копировать в…", () => target(selectedIDs(), false)),
+    btn("Новый плейлист", () => newList(selectedIDs())),
+    ...(p?.editable
+      ? [
+          btn("Переместить в…", () => target(selectedIDs(), true)),
+          btn("Убрать из списка", () =>
+            prepare(
+              selectedIDs().map((videoId) => ({
+                action: "remove_video",
+                from: pid,
+                videoId,
+              })),
             ),
-          ]
-        : []),
-    ),
+          ),
+        ]
+      : []),
   );
+  root.append(bulk);
   if (page === 4)
     root.append(
       bar(
@@ -903,6 +1115,9 @@ function videos() {
       (v) =>
         (!filter ||
           v.status === filter ||
+          (filter === "saved" && ["manual", "auto"].includes(v.status)) ||
+          (filter === "unchecked" &&
+            ["new", "queued", "loading", "cancelled"].includes(v.status)) ||
           (["checked", "review"].includes(filter) && v[filter])) &&
         [v.id, v.title, v.channel, ...(v.tags || [])]
           .join(" ")
@@ -920,7 +1135,12 @@ function videos() {
   function draw() {
     const vs = matches(),
       part = vs.slice(offset, offset + 50);
-    count.textContent = "Выбрано " + selected.size;
+    count.textContent = selected.size
+      ? "Выбрано " + selected.size
+      : "Найдено " + vs.length;
+    Array.from(bulk.children)
+      .slice(2)
+      .forEach((b) => (b.hidden = !selected.size));
     const rows = part.map((v, i) => {
       const img = el("img", "thumb");
       img.onerror = () => {
@@ -946,11 +1166,14 @@ function videos() {
           : []),
         small([v.channel, time(v.duration)].filter(Boolean).join(" · ")),
         small(
-          (v.tags || []).join(", ") +
-            " · Приоритет " +
-            (v.priority || 0) +
-            (v.checked ? " · Проверено" : "") +
-            (v.review ? " · На проверку" : ""),
+          [
+            ...(v.tags || []),
+            v.priority && "Приоритет " + v.priority,
+            v.checked && "Проверено",
+            v.review && "На проверку",
+          ]
+            .filter(Boolean)
+            .join(" · "),
         ),
       );
       const acts = bar(btn("Открыть", () => detail(v)));
@@ -981,7 +1204,18 @@ function videos() {
         checkBox,
         img,
         info,
-        v.lists.map((l) => l.name).join(", "),
+        v.lists.length > 1
+          ? el(
+              "details",
+              "membership",
+              el(
+                "summary",
+                "",
+                v.lists[0].name + " · +" + (v.lists.length - 1),
+              ),
+              ...v.lists.slice(1).map((l) => small(l.name)),
+            )
+          : v.lists[0]?.name || "—",
         status(v),
         acts,
       ];
@@ -1686,9 +1920,13 @@ async function settings() {
     ),
   );
 }
-async function poll() {
+async function activity() {
   const p = await get("meta", "progress");
-  $("#activity").textContent = p && Date.now() - p.time < 120000 ? p.text : "";
+  if (p && Date.now() - p.time < 120000) $("#activity").textContent = p.text;
+  else if ($("#stop").hidden) $("#activity").textContent = "";
+}
+async function poll() {
+  await activity();
   if (page === 5) await downloads();
 }
 setInterval(safe(poll), 2000);

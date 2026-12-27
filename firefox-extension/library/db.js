@@ -99,6 +99,7 @@ export async function update(id, p, name) {
     privacy: p.privacy,
     error: p.error,
     received: p.rows.length,
+    expected: p.count,
     unavailable: p.rows.filter((r) => r.available === false).length,
     time: Date.now(),
     added: [...videos.keys()].filter((k) => !index.has(k)).length,

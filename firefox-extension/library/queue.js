@@ -99,10 +99,22 @@ export async function sync(ids, stop, report, open = session, runId) {
       prior.result = "Прервано без подтверждения";
   const log = { id: "syncLog", runs: [run, ...previous.slice(0, 19)] };
   const save = () => write({ meta: [log] });
-  let current = "Каталог";
+  let current = "Каталог",
+    progressLabel = current;
   const note = (reason, info = {}) =>
     run.entries.push({ time: Date.now(), list: current, reason, ...info });
   options.retry = (reason) => note(reason);
+  options.onPage = (pages, received, expected) => {
+    const total = expected == null ? "" : " из " + expected;
+    return report(
+      progressLabel +
+        " · загружено " +
+        received +
+        total +
+        " видео · страница " +
+        pages,
+    );
+  };
   const record = (p) =>
     note(p.complete ? "Получено" : p.error || "Частично", {
       pages: p.pages || 0,
@@ -119,7 +131,10 @@ export async function sync(ids, stop, report, open = session, runId) {
       report,
       (fn, stop, pageId) => open(fn, stop, pageId, options),
       {
-        select: (name) => (current = name),
+        select: (name, label) => {
+          current = name;
+          progressLabel = label;
+        },
         record,
         note,
         save,
@@ -167,8 +182,9 @@ async function scanLibrary(ids, stop, report, open, log) {
     for (; index < lists.length; index++) {
       if (stop()) return;
       const l = lists[index];
-      log.select((l.name || l.id) + " [" + l.id + "]");
-      await report(`${index + 1}/${lists.length} · ${l.name || l.id}`);
+      const label = `${index + 1}/${lists.length} · ${l.name || l.id}`;
+      log.select((l.name || l.id) + " [" + l.id + "]", label);
+      await report(label);
       let p = await api.read(l.id);
       if (p.short && !stop()) {
         log.record(p);

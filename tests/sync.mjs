@@ -343,7 +343,10 @@ test("синхронизация 250 видео: новые маркеры ст�
           },
     };
   });
-  await sync(["PLlong"], stop, () => {});
+  const progress = [];
+  await sync(["PLlong"], stop, (text) => progress.push(text));
+  assert.match(progress.at(-2), /100 из 250 видео · страница 1/);
+  assert.match(progress.at(-1), /200 из 250 видео · страница 2/);
   const p = await get("playlists", "PLlong");
   assert.equal(p.received, 250, p.error);
   assert.deepEqual(tokens, [undefined, "100", "200"]);
@@ -479,6 +482,7 @@ test("обрыв ответа Firefox не перезапускает синхр
   assert.equal(reads, 2);
   const p = await get("playlists", "WL");
   assert.equal(p.received, 174);
+  assert.equal(p.expected, 175);
   assert.match(p.error, /скрытых/);
   assert.doesNotMatch(p.error, /Не распознано/);
   assert.equal(p.editable, false);
