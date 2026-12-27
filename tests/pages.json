@@ -1,0 +1,54 @@
+[
+  {
+    "playlistVideoListRenderer": {
+      "isEditable": true,
+      "contents": [
+        {
+          "playlistVideoRenderer": {
+            "videoId": "aaaaaaaaaaa",
+            "setVideoId": "k1",
+            "title": { "runs": [{ "text": "Видео" }] }
+          }
+        },
+        {
+          "continuationItemRenderer": {
+            "continuationEndpoint": {
+              "continuationCommand": { "token": "next" }
+            }
+          }
+        }
+      ]
+    }
+  },
+  {
+    "onResponseReceivedActions": [
+      {
+        "appendContinuationItemsAction": {
+          "continuationItems": [
+            {
+              "playlistVideoRenderer": {
+                "videoId": "bbbbbbbbbbb",
+                "setVideoId": "k2"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "richGridRenderer": {
+      "contents": [
+        {
+          "lockupViewModel": {
+            "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+            "contentId": "PLtest",
+            "metadata": {
+              "lockupMetadataViewModel": { "title": { "content": "Тест" } }
+            }
+          }
+        }
+      ]
+    }
+  }
+]

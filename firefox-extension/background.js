@@ -50,10 +50,31 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   // вкладке: самой ей Firefox browser.tabs не даёт. Сайты сюда писать не
   // могут (нет externally_connectable), проверяем, что это само расширение.
   if (msg?.cmd === "to-tab") {
-    if (sender.id !== browser.runtime.id || !Number.isInteger(msg.tabId)) return undefined;
+    if (sender.id !== browser.runtime.id || !Number.isInteger(msg.tabId) || msg.msg?.cmd === "library-session") return undefined;
     return browser.tabs.sendMessage(msg.tabId, msg.msg);
   }
   if (msg?.cmd === "download") return download(msg);
   if (READER_COMMANDS.has(msg?.cmd)) return toReader(msg);
   return undefined;
 });
+
+const libraryURL = browser.runtime.getURL("library/index.html");
+const worker = () => import("./library/worker.js");
+browser.runtime.onMessage.addListener((msg, sender) => {
+  if (sender.id !== browser.runtime.id) return;
+  if (msg?.cmd === "open-library" && sender.url?.split("?")[0] === browser.runtime.getURL("popup.html")) {
+    return browser.tabs.create({ url: libraryURL }).then(() => true);
+  }
+  if (msg?.cmd === "library" && sender.url?.split("#")[0] === libraryURL && sender.frameId === 0) {
+    return worker().then(m => m.dispatch(msg));
+  }
+});
+function wakeLibrary() {
+  browser.alarms.create("library", { periodInMinutes: 1 });
+  return worker().then(m => m.dispatch({ op: "wake" }));
+}
+browser.alarms.onAlarm.addListener(a => {
+  if (a.name === "library") return worker().then(m => m.dispatch({ op: "wake" }));
+});
+browser.runtime.onStartup.addListener(wakeLibrary);
+browser.runtime.onInstalled.addListener(wakeLibrary);

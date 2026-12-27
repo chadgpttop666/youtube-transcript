@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "YouTube → транскрипция",
-  "version": "1.5.0",
-  "description": "Скачивает субтитры YouTube-видео в txt/srt/vtt/json и озвучивает вставленный перевод голосом TeraTTS поверх видео.",
+  "version": "1.6.0",
+  "description": "Субтитры, озвучка и локальная библиотека YouTube с экспортом и проверкой команд.",
   "icons": {
     "48": "icon.svg",
     "96": "icon.svg"
@@ -19,7 +19,8 @@
   "permissions": [
     "downloads",
     "storage",
-    "clipboardWrite"
+    "clipboardWrite",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.youtube.com/*"
@@ -44,7 +45,8 @@
         "content.js",
         "time-stretch.js",
         "dub.js",
-        "panel.js"
+        "panel.js",
+        "library/session.js"
       ],
       "run_at": "document_start"
     }

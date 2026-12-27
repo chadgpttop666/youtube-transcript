@@ -548,3 +548,4 @@ async function attach() {
 }
 
 init();
+$("library").addEventListener("click", () => browser.runtime.sendMessage({ cmd: "open-library" }));

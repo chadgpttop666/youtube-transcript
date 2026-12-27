@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "snapshotId": "1016c5b1-19ea-4420-8141-511fa85e95e0",
+  "actions": [
+    {
+      "id": "study-01",
+      "action": "set_tags",
+      "videoId": "aaaaaaaaaaa",
+      "tags": [
+        "Статистика"
+      ],
+      "reason": "Тема указана в названии"
+    },
+    {
+      "id": "study-02",
+      "action": "mark_for_review",
+      "videoId": "bbbbbbbbbbb",
+      "review": true,
+      "reason": "Субтитры отсутствуют"
+    }
+  ]
+}

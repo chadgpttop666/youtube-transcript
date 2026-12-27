@@ -10,3 +10,4 @@ __pycache__/
 firefox-extension/web-ext-artifacts/
 *.xpi
 *.zip
+node_modules/

@@ -91,6 +91,8 @@
 
   async function tryJson(url) {
     const r = await origFetch(url, { credentials: "include" });
+    if (r.status === 429) throw Error("limit");
+    if (r.status === 401) throw Error("auth");
     if (!r.ok) return null;
     const text = await r.text();
     if (!text.trim()) return null;
@@ -126,6 +128,7 @@
 
   async function fetchTrack(id, track, tlang) {
     const u = new URL(track.baseUrl, location.origin);
+    if (u.origin !== location.origin || u.pathname !== "/api/timedtext") throw Error("Некорректная дорожка");
     u.searchParams.set("fmt", "json3");
     if (tlang) u.searchParams.set("tlang", tlang);
 
@@ -216,12 +219,39 @@
     throw new Error("YouTube не отдал субтитры. Включи субтитры (CC) в плеере и попробуй ещё раз.");
   }
 
+  async function libraryCaptions() {
+    const videoId = currentVideoId();
+    document.querySelector('#movie_player video')?.pause();
+    const pr = await loadPlayerResponse(videoId);
+    const status = pr.playabilityStatus?.status;
+    if (status === "LOGIN_REQUIRED") throw Error("auth");
+    if (status !== "OK") throw Error(["ERROR", "UNPLAYABLE"].includes(status) ? "unavailable" : "temporary");
+    const v = pr.videoDetails;
+    if (v?.videoId !== videoId) throw Error("temporary");
+    const meta = { videoId, title: v.title, channel: v.author, channelId: v.channelId,
+      duration: v.lengthSeconds, description: v.shortDescription,
+      date: pr.microformat?.playerMicroformatRenderer?.publishDate };
+    const list = pr.captions?.playerCaptionsTracklistRenderer;
+    const tracks = list?.captionTracks || [];
+    if (list && !Array.isArray(list.captionTracks)) throw Error('temporary');
+    if (!tracks.length) return { ...meta, missing: true };
+    const lang = v.defaultAudioLanguage || tracks.find(t => t.kind === "asr")?.languageCode
+      || tracks[list.audioTracks?.[list.defaultAudioTrackIndex || 0]?.defaultCaptionTrackIndex]?.languageCode;
+    const rank = t => (t.languageCode === lang ? 0 : 2) + Number(t.kind === "asr");
+    const track = [...tracks].sort((a,b) => rank(a) - rank(b))[0];
+    const data = await fetchTrack(videoId, track);
+    const snippets = data && parseJson3(data);
+    if (!snippets?.length) throw Error("temporary");
+    return { ...meta, language: track.languageCode, auto: track.kind === "asr", snippets };
+  }
+
   window.addEventListener("message", async (e) => {
-    if (e.source !== window || e.data?.__ytt !== "req") return;
+    if (e.origin !== location.origin || e.source !== window || e.data?.__ytt !== "req") return;
     const { id, cmd, args } = e.data;
     try {
       let result;
-      if (cmd === "info") result = await getInfo();
+      if (cmd === "library-captions") result = await libraryCaptions();
+      else if (cmd === "info") result = await getInfo();
       else if (cmd === "transcript") result = await getTranscript(args);
       else if (cmd === "buffer-status") result = window.__yttNativeBuffer.status();
       else if (cmd === "buffer-set") result = window.__yttNativeBuffer.setEnabled(args?.enabled === true, args?.targetSeconds);
