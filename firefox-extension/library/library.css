@@ -1194,3 +1194,76 @@ dialog article > h2:first-child {
     grid-column: 1/-1;
   }
 }
+.reason.muted {
+  color: var(--muted);
+}
+.export-head .tools {
+  margin-bottom: 12px;
+}
+.export-head .tools small {
+  margin-right: auto;
+}
+.export-head select {
+  font-weight: 600;
+}
+.picked {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 135px;
+  overflow: auto;
+}
+.picked:not(:empty) {
+  margin-top: 14px;
+}
+.picked span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 12px;
+  border-radius: 9px;
+  background: var(--bg);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.picked button.icon {
+  width: 26px;
+  height: 26px;
+  padding: 4px;
+}
+.picked svg {
+  width: 15px;
+  height: 15px;
+}
+.export-choices .choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 6px;
+}
+.export-choices label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.export-choices input[type="checkbox"] {
+  flex: none;
+}
+.export-choices label:has(:checked) {
+  background: var(--tint);
+}
+.export-choices label:hover {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.topic-options details {
+  padding: 12px;
+  background: var(--bg);
+  white-space: pre-line;
+}
+.topic-options .criteria {
+  min-height: 92px;
+  margin-top: 0;
+}

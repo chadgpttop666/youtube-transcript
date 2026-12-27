@@ -7,6 +7,7 @@ import {
   check,
   lost,
   disconnected,
+  needsSync,
 } from "./youtube.js";
 export const errors = [
   "connection",
@@ -225,7 +226,7 @@ async function scanLibrary(ids, stop, report, open, log) {
       await update(l.id, p, l.name);
       await log.save();
       if (fatal(p.error)) throw Error(p.error);
-      if (!p.complete) partial++;
+      if (needsSync(p)) partial++;
     }
   }
   try {

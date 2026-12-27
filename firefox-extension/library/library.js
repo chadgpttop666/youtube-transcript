@@ -1,3 +1,4 @@
+import { distributionVideos, distributionGuide } from "./distribution.js";
 import { speeds, timing } from "./timing.js";
 import {
   managementNames,
@@ -17,7 +18,7 @@ import {
   missing,
   instruction,
 } from "./exchange.js";
-import { check, listID } from "./youtube.js";
+import { check, listID, needsSync } from "./youtube.js";
 const $ = (q) => document.querySelector(q),
   root = $("section"),
   dlg = $("dialog");
@@ -102,6 +103,7 @@ let s,
   filter = "",
   sort = "",
   scope = [],
+  distribute = false,
   chosen = new Set(),
   raw = "",
   revision = 0;
@@ -245,6 +247,8 @@ async function task(op, data = {}) {
 $("#stop").onclick = safe(() => send("stop"));
 $("#sync").onclick = safe(() => task("sync", { ids: pid ? [pid] : [] }));
 function go(i, id, preset = "") {
+  if (i === 6 && (page === 0 || page === 3) && chosen.size)
+    return exportFor([...chosen], [], chosen.size >= 2);
   page = i;
   pid = i === 1 ? "WL" : id;
   offset = 0;
@@ -253,6 +257,8 @@ function go(i, id, preset = "") {
   filter = preset;
   selected.clear();
   chosen.clear();
+  scope = [];
+  distribute = false;
   notice();
   window.scrollTo(0, 0);
   return render();
@@ -363,7 +369,7 @@ function overview() {
         "text-btn",
       ),
       action(5, "Загрузить субтитры", () => start(vs.map((v) => v.id))),
-      action(6, "Экспорт для ИИ", () => exportFor([])),
+      action(6, "Экспорт для ИИ", () => go(6)),
     );
     summary.firstChild.title = "Общая длительность видео с известным временем";
     summary.children[2].title = "Загрузить субтитры всех видео библиотеки";
@@ -373,6 +379,8 @@ function overview() {
 }
 function syncDetails(p) {
   const details = [];
+  if (!p.complete && !needsSync(p))
+    details.push("Загружены все доступные видео");
   if (p.unavailable)
     details.push("Недоступно по данным YouTube: " + p.unavailable);
   if (!p.complete && p.rows.length > p.received)
@@ -746,7 +754,7 @@ function manageList(p) {
 function playlists() {
   const full = page === 3;
   const lists = s.playlists;
-  const incomplete = lists.filter((p) => !p.complete);
+  const incomplete = lists.filter(needsSync);
   const selection = bar();
   selection.hidden = true;
   function showSelection() {
@@ -757,6 +765,16 @@ function playlists() {
         start(idsFor([...chosen])),
       ),
       action(6, "Экспорт выбранных", () => exportFor([...chosen])),
+      ...(chosen.size >= 2
+        ? [
+            action(
+              "list",
+              "Распределить по смыслу",
+              () => exportFor([...chosen], [], true),
+              "accent",
+            ),
+          ]
+        : []),
       btn("Снять выбор", () => {
         chosen.clear();
         draw();
@@ -826,6 +844,10 @@ function playlists() {
     "div",
     "filters tools",
     el("div", "search", glyph("search"), query),
+    btn("Выбрать все", () => {
+      for (const p of matching()) chosen.add(p.id);
+      draw();
+    }),
   );
   if (incomplete.length) {
     const retry = action(
@@ -841,6 +863,12 @@ function playlists() {
     playlistQuery = query.value;
     draw();
   };
+  function matching() {
+    const term = playlistQuery.toLowerCase().trim();
+    return (onlyPartial ? incomplete : lists).filter((p) =>
+      (p.name + " " + p.id).toLowerCase().includes(term),
+    );
+  }
   function draw() {
     for (const [b, active] of [
       [all, !onlyPartial],
@@ -848,33 +876,28 @@ function playlists() {
     ]) {
       b.setAttribute("aria-pressed", active);
     }
-    const term = playlistQuery.toLowerCase().trim();
-    const filtered = (onlyPartial ? incomplete : lists).filter((p) =>
-      (p.name + " " + p.id).toLowerCase().includes(term),
-    );
+    const filtered = matching();
     results.replaceChildren(
-      ...filtered.map((p) => playlistRow(p, full, showSelection)),
+      ...filtered.map((p) => playlistRow(p, showSelection)),
     );
     if (!filtered.length)
       results.append(el("p", "empty", "Плейлисты не найдены"));
-    if (full) showSelection();
+    showSelection();
   }
   root.append(el("div", "collection", controls, selection, results));
   draw();
 }
-function playlistRow(p, full, showSelection) {
+function playlistRow(p, showSelection) {
   const row = el("div", "playlist");
-  if (full) {
-    const pick = input("checkbox");
-    pick.checked = chosen.has(p.id);
-    pick.setAttribute("aria-label", "Выбрать " + p.name);
-    pick.onchange = () => {
-      if (pick.checked) chosen.add(p.id);
-      else chosen.delete(p.id);
-      showSelection();
-    };
-    row.append(pick);
-  }
+  const pick = input("checkbox");
+  pick.checked = chosen.has(p.id);
+  pick.setAttribute("aria-label", "Выбрать " + p.name);
+  pick.onchange = () => {
+    if (pick.checked) chosen.add(p.id);
+    else chosen.delete(p.id);
+    showSelection();
+  };
+  row.append(pick);
   const cover = el("span", "cover", glyph(p.id === "WL" ? 1 : "list"));
   const tone = [...p.id].reduce((n, c) => n + c.charCodeAt(0), 0) % 6;
   cover.dataset.tone = p.id === "WL" ? "watch" : tone;
@@ -890,15 +913,16 @@ function playlistRow(p, full, showSelection) {
       small(count + (p.added ? " · +" + fmt(p.added) + " новых" : "")),
     ),
   );
+  const partial = needsSync(p);
   const state = el(
     "span",
-    p.complete ? "pill ok" : "pill pending",
-    glyph(p.complete ? "done" : "info"),
-    p.complete ? "Загружен" : "Частично",
+    partial ? "pill pending" : "pill ok",
+    glyph(partial ? "info" : "done"),
+    partial ? "Частично" : "Загружен",
   );
   const info = el("div", "list-status", state);
   const received = p.received ?? p.rows.length;
-  if (!p.complete && p.expected != null)
+  if (partial && p.expected != null)
     info.append(small(fmt(received) + " из " + fmt(p.expected)));
   const update = action(
     "sync",
@@ -925,12 +949,13 @@ function playlistRow(p, full, showSelection) {
     ),
   );
   const details = [
-    !p.complete && (labels[p.error] || p.error),
+    partial && (labels[p.error] || p.error),
     syncDetails(p).replace(/^ · /, ""),
   ]
     .filter(Boolean)
     .join(" · ");
-  if (details) row.append(el("small", "reason", details));
+  if (details)
+    row.append(el("small", partial ? "reason" : "reason muted", details));
   return row;
 }
 function idsFor(ids) {
@@ -940,8 +965,10 @@ function idsFor(ids) {
     ),
   ];
 }
-function exportFor(ids, videoIds = []) {
+function exportFor(ids, videoIds = [], byTopic = false) {
   scope = ids;
+  distribute = byTopic;
+  window.scrollTo(0, 0);
   selected = new Set(videoIds);
   page = 6;
   pid = undefined;
@@ -987,7 +1014,7 @@ function videos() {
       small(
         p.id +
           " · " +
-          (p.complete ? "Синхронизирован" : "Частично · " + p.error) +
+          (needsSync(p) ? "Частично · " + p.error : "Синхронизирован") +
           " · " +
           (p.editable ? "Изменения экспериментальные" : "Только чтение") +
           syncDetails(p),
@@ -1416,11 +1443,32 @@ async function downloads() {
     );
 }
 async function exportPage() {
-  const lists = new Set(scope),
-    videos = new Set(selected);
-  scope = [];
+  const lists = new Set(scope);
+  const videos = new Set(selected);
   const text = el("textarea", "");
   text.value = localStorage.guide ?? instruction;
+  const criteria = el("textarea", "criteria");
+  criteria.placeholder =
+    "Дополнительные пожелания, например «Курсы для начинающих перенеси в Основы»";
+  criteria.setAttribute("aria-label", "Пожелания для ИИ");
+  const mode = select(
+    { regular: "Обычный экспорт", topics: "Распределить по смыслу" },
+    distribute ? "topics" : "regular",
+    (value) => {
+      distribute = value === "topics";
+      update();
+    },
+  );
+  mode.setAttribute("aria-label", "Задача для ИИ");
+  const hint = small("");
+  const summary = el("div", "picked");
+  const instructions = el(
+    "details",
+    "",
+    el("summary", "", "Инструкция по распределению"),
+    el("p", "", distributionGuide()),
+  );
+  const topicOptions = el("div", "topic-options", instructions, criteria);
   let level = 3,
     format = "md",
     stamp = false,
@@ -1431,12 +1479,46 @@ async function exportPage() {
   max.step = "0.01";
   const estimate = small("");
   const subset = () =>
-    !lists.size && !videos.size
-      ? s.videos
-      : s.videos.filter(
-          (v) => videos.has(v.id) || v.lists.some((l) => lists.has(l.id)),
-        );
+    distribute
+      ? distributionVideos(s, lists)
+      : !lists.size && !videos.size
+        ? s.videos
+        : s.videos.filter(
+            (v) => videos.has(v.id) || v.lists.some((l) => lists.has(l.id)),
+          );
   function update() {
+    scope = [...lists];
+    videoChoices.hidden = regular.hidden = distribute;
+    topicOptions.hidden = !distribute;
+    const writable = [...lists].filter(
+      (id) => s.lists.get(id)?.editable,
+    ).length;
+    hint.textContent = distribute
+      ? "Выберите минимум два плейлиста. Передайте файл ИИ, затем загрузите ответ в «Импорт команд». Переносы нужно подтвердить." +
+        (lists.size >= 2 && writable < lists.size
+          ? " Для списков только для чтения ИИ предложит ручную проверку."
+          : "")
+      : "Выберите один или несколько плейлистов. Без выбора экспортируется вся библиотека.";
+    summary.replaceChildren(
+      ...[...lists].map((id) => {
+        const p = s.lists.get(id);
+        return el(
+          "span",
+          "",
+          p.name,
+          action(
+            "close",
+            "Убрать из выбора " + p.name,
+            () => {
+              lists.delete(id);
+              listChoices.refresh();
+              update();
+            },
+            "icon",
+          ),
+        );
+      }),
+    );
     const a = subset(),
       bytes = a.reduce(
         (n, v) =>
@@ -1448,7 +1530,9 @@ async function exportPage() {
           (level === 3 ? v.bytes || 0 : 0),
         1800,
       );
+    save.disabled = !a.length || (distribute && lists.size < 2);
     estimate.textContent =
+      (lists.size ? "Плейлистов " + lists.size + " · " : "") +
       a.length +
       " видео · примерно " +
       (bytes < 1048576
@@ -1459,31 +1543,48 @@ async function exportPage() {
     const container = el("div", "choices");
     const search = input("search");
     search.placeholder = "Поиск";
+    search.setAttribute("aria-label", "Поиск · " + title);
+    const matching = () =>
+      items.filter((v) =>
+        [v.title, v.name, v.id]
+          .join(" ")
+          .toLowerCase()
+          .includes(search.value.trim().toLowerCase()),
+      );
     function show() {
       container.replaceChildren(
-        ...items
-          .filter((v) =>
-            (v.title || v.name || v.id)
-              .toLowerCase()
-              .includes(search.value.toLowerCase()),
-          )
-          .map((v) =>
-            tick(v.title || v.name || v.id, set.has(v.id), (on) => {
+        ...matching().map((v) =>
+          tick(
+            set === lists
+              ? v.name +
+                  " · " +
+                  v.rows.length +
+                  " видео" +
+                  (v.editable ? "" : " · только чтение")
+              : v.title || v.id,
+            set.has(v.id),
+            (on) => {
               if (on) set.add(v.id);
               else set.delete(v.id);
               update();
-            }),
+            },
           ),
+        ),
       );
     }
     search.oninput = show;
     show();
-    return el(
+    const details = el(
       "details",
-      "",
+      "export-choices",
       el("summary", "", title),
       bar(
         search,
+        btn("Выбрать все найденные", () => {
+          for (const item of matching()) set.add(item.id);
+          show();
+          update();
+        }),
         btn("Очистить", () => {
           set.clear();
           show();
@@ -1492,13 +1593,32 @@ async function exportPage() {
       ),
       container,
     );
+    details.open = set === lists && !videos.size;
+    return { element: details, refresh: show };
   }
+  const listChoices = choices("Плейлисты", s.playlists, lists);
+  const videoChoices = choices("Отдельные видео", s.videos, videos).element;
+  const regular = el(
+    "div",
+    "",
+    tick("Спецификация команд", true, (v) => (commands = v)),
+    tick("Инструкция для ИИ", true, (v) => {
+      guide = v;
+      text.disabled = !v;
+    }),
+    text,
+  );
+  const save = action(5, "Скачать", downloadExport, "accent");
   root.append(
-    small(
-      "Без выбора экспортируется вся библиотека. При выборе списков и видео результаты объединяются.",
+    el(
+      "div",
+      "box export-head",
+      el("div", "tools", mode, estimate, save),
+      hint,
+      summary,
     ),
-    choices("Плейлисты", s.playlists, lists),
-    choices("Отдельные видео", s.videos, videos),
+    listChoices.element,
+    videoChoices,
     box(
       bar(
         select(
@@ -1531,63 +1651,51 @@ async function exportPage() {
         tick("Таймкоды", stamp, (v) => (stamp = v)),
       ),
       bar("Размер части, МБ", max),
-      tick("Спецификация команд", true, (v) => (commands = v)),
-      tick("Инструкция для ИИ", true, (v) => {
-        guide = v;
-        text.disabled = !v;
-      }),
-      text,
-      small(
-        "Доступ к отдельным частям большого файла зависит от выбранного ИИ. Проверьте конфиденциальные данные перед передачей.",
-      ),
-      bar(
-        btn(
-          "Скачать",
-          async () => {
-            const vs = subset();
-            check(vs.length, "Нет видео");
-            const split = format === "parts";
-            check(
-              !split || Number(max.value) >= 0.01,
-              "Укажите размер от 0,01 МБ",
-            );
-            localStorage.guide = text.value;
-            const snapshotId = await snapshot(
-              s,
-              vs.map((v) => v.id),
-            );
-            const tracks = [];
-            for (const v of vs) {
-              if (!["auto", "manual"].includes(v.status)) continue;
-              const track =
-                level === 3 ? await get("transcripts", v.id) : { id: v.id };
-              if (track) tracks.push(track);
-            }
-            const files = build({ ...s, videos: vs }, tracks, {
-              snapshotId,
-              level,
-              format,
-              stamp,
-              guide: guide ? text.value : "",
-              commands,
-              max: Math.floor(Number(max.value) * 1048576),
-              scope:
-                lists.size || videos.size
-                  ? { lists: [...lists], videos: [...videos] }
-                  : "Вся библиотека",
-            });
-            if (split || format === "zip")
-              download("youtube-library.zip", zip(files));
-            else download(...Object.entries(files)[0]);
-          },
-          "accent",
-        ),
-        estimate,
-      ),
+      regular,
+      topicOptions,
+      small("Проверьте конфиденциальные данные перед передачей файла."),
     ),
   );
   max.disabled = true;
   update();
+  async function downloadExport() {
+    const vs = subset();
+    check(vs.length, "Нет видео");
+    check(!distribute || lists.size >= 2, "Выберите минимум два плейлиста");
+    const split = format === "parts";
+    check(!split || Number(max.value) >= 0.01, "Укажите размер от 0,01 МБ");
+    const options = {
+      level,
+      format,
+      stamp,
+      guide: distribute ? criteria.value : guide ? text.value : "",
+      commands: distribute || commands,
+      max: Math.floor(Number(max.value) * 1048576),
+      scope: distribute
+        ? { lists: [...lists], distribution: true }
+        : lists.size || videos.size
+          ? { lists: [...lists], videos: [...videos] }
+          : "Вся библиотека",
+    };
+    if (!distribute) localStorage.guide = text.value;
+    const library = { ...s, videos: vs };
+    const snapshotId = await snapshot(
+      s,
+      vs.map((v) => v.id),
+      distribute ? { lists: [...lists] } : undefined,
+    );
+    const tracks = [];
+    for (const v of vs) {
+      if (!["auto", "manual"].includes(v.status)) continue;
+      const track =
+        options.level === 3 ? await get("transcripts", v.id) : { id: v.id };
+      if (track) tracks.push(track);
+    }
+    const files = build(library, tracks, { ...options, snapshotId });
+    if (split || options.format === "zip")
+      download("youtube-library.zip", zip(files));
+    else download(...Object.entries(files)[0]);
+  }
 }
 async function prepare(actions) {
   const plan = {

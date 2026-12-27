@@ -1,3 +1,4 @@
+import { checkDistribution } from "./distribution.js";
 import { check, entry, transfer, reorder, session } from "./youtube.js";
 import {
   state,
@@ -88,13 +89,10 @@ export async function validate(plan, s = undefined) {
     await matches(s, snap),
     "Снимок неизвестен или устарел. Повторите экспорт.",
   );
+  const source = snap.batch ? await get("snapshots", snap.batch) : snap;
+  if (source.distribution) checkDistribution(plan, s, source.distribution);
   const used = new Set((await get("history")).map((h) => h.id));
-  return inspect(
-    plan,
-    s,
-    new Set(snap.ids || (await get("snapshots", snap.batch)).ids),
-    used,
-  );
+  return inspect(plan, s, new Set(source.ids), used);
 }
 export function inspect(plan, s, allowed, used) {
   const refs = new Map(),
@@ -237,7 +235,10 @@ export async function perform(api, a, s, stop) {
 export async function execute(plan, stop, resume = false) {
   await validate(plan);
   const s = await state();
-  const batch = resume ? (await get("meta", "plan")).batch : await snapshot(s);
+  const source = await get("snapshots", plan.snapshotId);
+  const batch = resume
+    ? (await get("meta", "plan")).batch
+    : source.batch || (await snapshot(s, source.ids, source.distribution));
   const rest = structuredClone(plan);
   async function save(extra = {}) {
     await write({ ...extra, meta: [{ id: "plan", batch, rest }] });

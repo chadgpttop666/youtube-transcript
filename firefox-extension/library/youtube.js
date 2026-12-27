@@ -117,6 +117,7 @@ export function parse(data, catalog = false, more = false) {
   check(Array.isArray(root), "Формат списка не распознан");
   const rows = [];
   let skipped = 0,
+    unavailableNoId = 0,
     noId = 0;
   const warning = all
     .map((n) => n.alertRenderer || n.alertWithButtonRenderer)
@@ -176,7 +177,14 @@ export function parse(data, catalog = false, more = false) {
         skipped++;
         continue;
       }
+      const unavailable =
+        p.isPlayable === false ||
+        p.unplayableText ||
+        /^\[(?:Private video|Deleted video|Видео удалено|Удаленное видео|Удалённое видео|Видео с ограниченным доступом)\]$/i.test(
+          str(p.title),
+        );
       if (typeof p.videoId !== "string" || !videoID.test(p.videoId)) {
+        if (unavailable) unavailableNoId++;
         noId++;
         continue;
       }
@@ -200,14 +208,7 @@ export function parse(data, catalog = false, more = false) {
           by?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint
             ?.browseId,
         duration: p.lengthSeconds ? Number(p.lengthSeconds) : undefined,
-        available:
-          p.isPlayable === false ||
-          p.unplayableText ||
-          /^\[(?:Private video|Deleted video|Видео удалено|Удаленное видео|Удалённое видео|Видео с ограниченным доступом)\]$/i.test(
-            str(p.title),
-          )
-            ? false
-            : p.isPlayable,
+        available: unavailable ? false : p.isPlayable,
       });
     }
   }
@@ -217,6 +218,7 @@ export function parse(data, catalog = false, more = false) {
     rows,
     skipped,
     noId,
+    unavailableNoId,
     hidden: !!warning,
     next,
     editable: list?.isEditable === true || header?.isEditable === true,
@@ -239,6 +241,12 @@ export function parse(data, catalog = false, more = false) {
     count: countMatch ? Number(countMatch[1]) : undefined,
   };
 }
+const hiddenWarning = "YouTube сообщил о скрытых недоступных видео.";
+// Keep the stricter complete flag for operations that change YouTube.
+// Version 1.7.1 saved the warning text without a separate status.
+export function needsSync(p) {
+  return !p.complete && !(p.availableOnly ?? p.error === hiddenWarning);
+}
 export async function collect(
   read,
   catalog = false,
@@ -250,6 +258,7 @@ export async function collect(
     out = { rows: [], complete: false };
   let token,
     skipped = 0,
+    unavailableNoId = 0,
     ambiguous = false,
     emptyPages = 0;
   out.noId = 0;
@@ -274,6 +283,7 @@ export async function collect(
       const before = seen.size;
       skipped += p.skipped;
       out.noId += p.noId;
+      unavailableNoId += p.unavailableNoId;
       out.hidden ||= p.hidden;
       for (const r of p.rows) {
         const k = r.key || r.id;
@@ -294,7 +304,8 @@ export async function collect(
         check(++emptyPages <= 2, "Нет прогресса");
       } else {
         check(
-          seen.size > before || (!p.next && (!i || p.noId)),
+          seen.size > before ||
+            (!p.next && (!i || p.noId || (out.hidden && !p.rows.length))),
           "Нет прогресса",
         );
         emptyPages = 0;
@@ -307,8 +318,19 @@ export async function collect(
               out.noId +
               ". Возможно, видео удалены или закрыты.",
           );
-        if (out.hidden)
-          issues.push("YouTube сообщил о скрытых недоступных видео.");
+        if (out.hidden) issues.push(hiddenWarning);
+        // Only classify after reaching the final page. A hidden-video warning
+        // does not excuse a broken continuation, unknown row or ambiguous ID.
+        const known = out.rows.length + unavailableNoId;
+        out.availableOnly =
+          !catalog &&
+          !ambiguous &&
+          !skipped &&
+          out.noId === unavailableNoId &&
+          (out.hidden || unavailableNoId > 0) &&
+          (out.count == null ||
+            out.count === known ||
+            (out.hidden && out.count >= out.rows.length));
         if (skipped) issues.push("Не распознано записей: " + skipped);
         check(!issues.length, issues.join(" "));
         check(!ambiguous, "Повторяющиеся записи. Проверьте порядок на сайте.");
