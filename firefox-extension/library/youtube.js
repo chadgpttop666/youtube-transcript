@@ -15,6 +15,46 @@ const str = (x) => {
     x?.simpleText || x?.content || x?.runs?.map((r) => r.text).join("");
   return typeof value === "string" ? value : "";
 };
+const pageMarker = (item) =>
+  item?.continuationItemRenderer || item?.continuationItemViewModel;
+
+// Search only within the pagination control. Menus and recommendation shelves
+// elsewhere on the page have their own, unrelated continuations.
+function nextToken(marker) {
+  for (const command of nodes(marker)) {
+    const token = command.continuationCommand?.token;
+    if (typeof token === "string" && token) return token;
+  }
+}
+function videoCard(item) {
+  const card = item?.lockupViewModel;
+  return card?.contentType === "LOCKUP_CONTENT_TYPE_VIDEO" ? card : null;
+}
+const hasVideos = (items) =>
+  Array.isArray(items) &&
+  items.some((item) => item?.playlistVideoRenderer || videoCard(item));
+
+function normalizeCard(card) {
+  const meta = card.metadata?.lockupMetadataViewModel;
+  const by = [...nodes(meta?.metadata?.contentMetadataViewModel)].find(
+    (part) =>
+      part.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint?.browseId,
+  );
+  const watch =
+    card.rendererContext?.commandContext?.onTap?.innertubeCommand
+      ?.watchEndpoint;
+  const duration = [...nodes(card.contentImage)]
+    .map((x) => x.thumbnailBadgeViewModel?.text)
+    .find((x) => typeof x === "string" && /^\d+(?::\d{2}){1,2}$/.test(x));
+  return {
+    videoId: card.contentId || watch?.videoId,
+    title: meta?.title,
+    shortBylineText: by,
+    playlistSetVideoId: watch?.playlistSetVideoId,
+    menu: meta?.menuButton,
+    lengthSeconds: duration?.split(":").reduce((n, x) => n * 60 + Number(x), 0),
+  };
+}
 export function parse(data, catalog = false, more = false) {
   const all = [...nodes(data)],
     get = (k) => all.find((x) => x[k])?.[k];
@@ -30,13 +70,33 @@ export function parse(data, catalog = false, more = false) {
     get("richGridRenderer") ||
     get("gridRenderer") ||
     get("sectionListRenderer");
-  const continuation =
-    all.find((x) => x.appendContinuationItemsAction?.continuationItems?.length)
-      ?.appendContinuationItemsAction ||
-    all.find((x) => x.reloadContinuationItemsCommand?.continuationItems?.length)
-      ?.reloadContinuationItemsCommand;
+  // New playlist pages place video cards directly in the item section.
+  // Never use the entire section list, which also includes recommendations.
+  const sections = get("sectionListRenderer")?.contents;
+  const section =
+    !catalog && !list && !more
+      ? (Array.isArray(sections) ? sections : [data]).find((x) =>
+          hasVideos(x?.itemSectionRenderer?.contents),
+        )?.itemSectionRenderer
+      : undefined;
+  const batches = more
+    ? all
+        .map((x) => x.continuationItems)
+        .filter((items) => Array.isArray(items) && items.length)
+    : [];
+  const videoBatch =
+    !catalog && more
+      ? batches
+          .map((items) =>
+            items.flatMap(
+              (item) => item?.itemSectionRenderer?.contents || [item],
+            ),
+          )
+          .find(hasVideos)
+      : undefined;
   const root = more
-    ? continuation?.continuationItems ||
+    ? videoBatch ||
+      batches[0] ||
       get("continuationItems") ||
       list?.contents ||
       grid?.items ||
@@ -45,7 +105,7 @@ export function parse(data, catalog = false, more = false) {
       ? get("richGridRenderer")?.contents ||
         get("gridRenderer")?.items ||
         get("sectionListRenderer")?.contents
-      : list?.contents;
+      : list?.contents || section?.contents;
   check(
     !all.some(
       (x) =>
@@ -71,18 +131,19 @@ export function parse(data, catalog = false, more = false) {
   const countMatch = countText.match(
     /^(\d+)(?:videos?|видео|ролик(?:а|ов)?)?$/i,
   );
-  let next = (list || grid || initialGrid)?.continuations?.[0]
-    ?.nextContinuationData?.continuation;
-  for (const n of nodes(root)) {
-    const c = n.continuationItemRenderer;
-    if (c) {
-      next =
-        c.continuationEndpoint?.continuationCommand?.token ||
-        c.button?.buttonRenderer?.command?.continuationCommand?.token;
-      if (typeof next !== "string" || !next) {
-        next = undefined;
-        skipped++;
-      }
+  const container = catalog ? grid || initialGrid : list || section || grid;
+  let next = container?.continuations?.[0]?.nextContinuationData?.continuation;
+  if (next != null && (typeof next !== "string" || !next)) {
+    skipped++;
+    next = undefined;
+  }
+  for (const n of catalog ? nodes(root) : root) {
+    const marker = pageMarker(n);
+    if (marker) {
+      const token = nextToken(marker);
+      if (token) next = token;
+      else skipped++;
+      continue;
     }
     if (catalog) {
       const p =
@@ -109,8 +170,12 @@ export function parse(data, catalog = false, more = false) {
         });
       else skipped++;
     } else {
-      const p = n.playlistVideoRenderer;
-      if (!p) continue;
+      const card = videoCard(n);
+      const p = n?.playlistVideoRenderer || (card && normalizeCard(card));
+      if (!p) {
+        skipped++;
+        continue;
+      }
       if (typeof p.videoId !== "string" || !videoID.test(p.videoId)) {
         noId++;
         continue;
@@ -130,7 +195,10 @@ export function parse(data, catalog = false, more = false) {
         key,
         title: str(p.title),
         channel: str(by),
-        channelId: by?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId,
+        channelId:
+          by?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId ||
+          by?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint
+            ?.browseId,
         duration: p.lengthSeconds ? Number(p.lengthSeconds) : undefined,
         available:
           p.isPlayable === false ||
@@ -143,10 +211,6 @@ export function parse(data, catalog = false, more = false) {
       });
     }
   }
-  if (!catalog)
-    skipped += root.filter(
-      (x) => !x?.playlistVideoRenderer && !x?.continuationItemRenderer,
-    ).length;
   if (catalog && root.length)
     check(rows.length || next, "Формат каталога не распознан");
   return {
@@ -175,7 +239,12 @@ export function parse(data, catalog = false, more = false) {
     count: countMatch ? Number(countMatch[1]) : undefined,
   };
 }
-export async function collect(read, catalog = false, stop = () => false) {
+export async function collect(
+  read,
+  catalog = false,
+  stop = () => false,
+  onPage,
+) {
   const tokens = new Set(),
     seen = new Set(),
     out = { rows: [], complete: false };
@@ -258,6 +327,7 @@ export async function collect(read, catalog = false, stop = () => false) {
       token = p.next;
       check(!tokens.has(token), "Повтор страницы");
       tokens.add(token);
+      await onPage?.(out.pages, out.rows.length, out.count);
     }
     throw Error("Предел страниц");
   } catch (e) {
@@ -309,7 +379,7 @@ export async function transfer(api, a, stop = () => false) {
   }
   return added;
 }
-const disconnected = (e) =>
+export const disconnected = (e) =>
   /Receiving end|establish connection|message port closed|No tab with id|Invalid tab ID|disconnected port/i.test(
     e?.message || "",
   );
@@ -460,6 +530,7 @@ export function session(
                 : call("browse", { id, token }),
             false,
             stop,
+            options.onPage,
           ),
         async full(id) {
           const p = await api.read(id);

@@ -1,29 +1,41 @@
 <!doctype html>
 <html lang="ru">
-  <meta charset="utf-8" /><meta
-    name="viewport"
-    content="width=device-width, initial-scale=1"
-  />
-  <title>Библиотека YouTube</title
-  ><link rel="stylesheet" href="library.css" />
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Библиотека YouTube</title>
+    <link rel="icon" href="../icon.svg" />
+    <link rel="stylesheet" href="library.css" />
+  </head>
   <body>
     <aside>
-      <h2><img src="../icon.svg" width="30" alt="" />Библиотека</h2>
-      <nav></nav>
-      <small>Хранилище Firefox<br />На этом устройстве</small>
+      <h2><img src="../icon.svg" width="36" alt="" />Библиотека</h2>
+      <nav aria-label="Разделы"></nav>
+      <footer>
+        <span>Локально в Firefox<small id="version"></small></span>
+        <button id="theme" class="icon"></button>
+      </footer>
     </aside>
     <main>
       <header>
-        <h1></h1>
-        <span id="activity" role="status"></span
-        ><button id="stop" hidden>Остановить</button
-        ><button class="accent" id="sync">Синхронизировать</button>
+        <div class="heading">
+          <h1></h1>
+          <small id="updated"></small>
+        </div>
+        <div class="tools">
+          <button id="journal">Журнал</button>
+          <button class="accent" id="sync"></button>
+        </div>
       </header>
+      <div class="activity">
+        <span id="activity" role="status"></span>
+        <button id="stop" hidden>Остановить</button>
+      </div>
       <div id="notice" role="alert"></div>
       <section></section>
     </main>
     <dialog>
-      <button id="close">Закрыть</button>
+      <button id="close" class="icon" aria-label="Закрыть"></button>
       <article></article>
     </dialog>
     <script type="module" src="library.js"></script>

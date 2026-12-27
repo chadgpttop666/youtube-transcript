@@ -6,7 +6,7 @@ import {
   session,
   lost,
 } from "../firefox-extension/library/youtube.js";
-import { sync } from "../firefox-extension/library/queue.js";
+import { requestSync, sync } from "../firefox-extension/library/queue.js";
 import { get } from "../firefox-extension/library/db.js";
 import pages from "./pages.json" with { type: "json" };
 const stop = () => false;
@@ -298,4 +298,212 @@ test("проверяет неполный результат повторно д
   await sync(["PLcount", "PLnext"], stop, () => {});
   assert.deepEqual(order, ["PLcount", "PLcount", "PLnext"]);
   assert.equal((await get("playlists", "PLcount")).complete, true);
+});
+
+function nextPage(token) {
+  return {
+    continuationItemViewModel: {
+      continuationCommand: {
+        innertubeCommand: { continuationCommand: { token } },
+      },
+    },
+  };
+}
+
+test("синхронизация 250 видео: новые маркеры страниц, порядок и запись в библиотеку", async (t) => {
+  const tokens = [];
+  const ids = Array.from(
+    { length: 250 },
+    (_, i) => "v" + String(i).padStart(10, "0"),
+  );
+  simulate(t, (m, id, url) => {
+    if (m.op === "ping") return { ready: true, url };
+    if (m.op === "ready") return { data: true };
+    assert.equal(m.op, "browse");
+    tokens.push(m.token);
+    const start = Number(m.token || 0);
+    const contents = ids.slice(start, start + 100).map((videoId) => ({
+      playlistVideoRenderer: { videoId, setVideoId: "k" + videoId },
+    }));
+    if (start + 100 < ids.length) contents.push(nextPage(String(start + 100)));
+    return {
+      data: !start
+        ? {
+            playlistHeaderRenderer: {
+              numVideosText: { simpleText: "250 видео" },
+            },
+            playlistVideoListRenderer: { contents, isEditable: true },
+          }
+        : {
+            onResponseReceivedActions: [
+              {
+                appendContinuationItemsAction: { continuationItems: contents },
+              },
+            ],
+          },
+    };
+  });
+  const progress = [];
+  await sync(["PLlong"], stop, (text) => progress.push(text));
+  assert.match(progress.at(-2), /100 из 250 видео · страница 1/);
+  assert.match(progress.at(-1), /200 из 250 видео · страница 2/);
+  const p = await get("playlists", "PLlong");
+  assert.equal(p.received, 250, p.error);
+  assert.deepEqual(tokens, [undefined, "100", "200"]);
+  assert.deepEqual(
+    p.rows.map((r) => r.id),
+    ids,
+  );
+  assert.ok(p.complete && p.editable);
+  assert.ok(await get("videos", ids.at(-1)));
+  const log = (await get("meta", "syncLog")).runs[0];
+  assert.equal(log.entries.at(-1).pages, 3);
+});
+
+test("новые карточки видео и вложенная команда не захватывают рекомендации", async () => {
+  const video = (contentId) => ({
+    lockupViewModel: {
+      contentId,
+      contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
+      metadata: {
+        lockupMetadataViewModel: { title: { content: "Видео " + contentId } },
+      },
+    },
+  });
+  const button = {
+    continuationItemRenderer: {
+      continuationEndpoint: {
+        commandExecutorCommand: {
+          commands: [{ continuationCommand: { token: "last" } }],
+        },
+      },
+    },
+  };
+  const tokens = [];
+  const p = await collect((token) => {
+    tokens.push(token);
+    if (!token)
+      return {
+        sectionListRenderer: {
+          contents: [
+            {
+              itemSectionRenderer: {
+                contents: [video("aaaaaaaaaaa"), nextPage("more")],
+              },
+            },
+            { shelfRenderer: { contents: [video("xxxxxxxxxxx")] } },
+            nextPage("shelf"),
+          ],
+        },
+      };
+    const continuationItems =
+      token === "more"
+        ? [video("bbbbbbbbbbb"), button]
+        : [{ itemSectionRenderer: { contents: [video("ccccccccccc")] } }];
+    return {
+      onResponseReceivedEndpoints: [
+        {
+          appendContinuationItemsAction: {
+            continuationItems: [{ horizontalShelfViewModel: {} }],
+          },
+        },
+        { appendContinuationItemsAction: { continuationItems } },
+      ],
+    };
+  });
+  assert.deepEqual(tokens, [undefined, "more", "last"]);
+  assert.ok(p.complete, p.error);
+  assert.deepEqual(
+    p.rows.map((r) => r.id),
+    ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"],
+  );
+  assert.equal(p.rows[1].title, "Видео bbbbbbbbbbb");
+});
+
+test("нечитаемый маркер продолжения не подтверждает полноту списка", async () => {
+  const p = await collect(() => ({
+    playlistVideoListRenderer: {
+      contents: [pages[0].playlistVideoListRenderer.contents[0], nextPage("")],
+    },
+  }));
+  assert.equal(p.rows.length, 1);
+  assert.equal(p.complete, false);
+  assert.match(p.error, /Не распознано записей: 1/);
+});
+
+test("обрыв ответа Firefox не перезапускает синхронизацию, скрытые видео не мешают загрузке второй страницы WL", async (t) => {
+  const { dispatch } = await import("../firefox-extension/library/worker.js");
+  let reads = 0,
+    starts = 0,
+    polls = 0;
+  simulate(t, (m, id, url) => {
+    if (m.op === "ping") return { ready: true, url };
+    if (m.op === "ready") return { data: true };
+    reads++;
+    const videos = (start, count) =>
+      Array.from({ length: count }, (_, i) => ({
+        playlistVideoRenderer: { videoId: String(i + start).padStart(11, "0") },
+      }));
+    if (m.token === "wl-more")
+      return { data: { continuationItems: videos(100, 74) } };
+    return {
+      data: {
+        alerts: [
+          {
+            alertRenderer: {
+              text: { simpleText: "Unavailable videos are hidden" },
+            },
+          },
+        ],
+        playlistHeaderRenderer: { numVideosText: { simpleText: "175 видео" } },
+        playlistVideoListRenderer: {
+          contents: [...videos(0, 100), nextPage("wl-more")],
+          isEditable: true,
+        },
+      },
+    };
+  });
+  await requestSync(
+    async (op, data) => {
+      const reply = await dispatch({ op, ...data });
+      if (op === "sync-start") {
+        starts++;
+        assert.equal(reply.running, true);
+        throw Error(broken);
+      }
+      if (++polls === 1) throw Error(broken);
+      // Simulate losing the final reply after the run is already committed.
+      if (!reply.running) return { unknown: true };
+      return reply;
+    },
+    ["WL"],
+  );
+  assert.equal(starts, 1);
+  assert.equal(reads, 2);
+  const p = await get("playlists", "WL");
+  assert.equal(p.received, 174);
+  assert.equal(p.expected, 175);
+  assert.match(p.error, /скрытых/);
+  assert.doesNotMatch(p.error, /Не распознано/);
+  assert.equal(p.editable, false);
+  assert.equal(p.complete, false);
+  const run = (await get("meta", "syncLog")).runs[0];
+  assert.ok(run.finished);
+  assert.equal(run.entries.at(-1).pages, 2);
+  assert.equal(run.entries.at(-1).expected, 175);
+});
+
+test("не подтверждает другой запуск и передаёт ошибку фоновой задачи", async (t) => {
+  simulate(t, () => {
+    throw Error("неожиданный запрос");
+  });
+  await assert.rejects(
+    requestSync(async () => ({ unknown: true }), []),
+    /Нет подтверждения/,
+  );
+  const { dispatch } = await import("../firefox-extension/library/worker.js");
+  await assert.rejects(
+    requestSync((op, data) => dispatch({ op, ...data }), ["!"]),
+    /Неизвестный ответ/,
+  );
 });

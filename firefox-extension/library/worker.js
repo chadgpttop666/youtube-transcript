@@ -6,7 +6,36 @@ import { check, listID } from "./youtube.js";
 let busy = false,
   stop = false,
   downloading = false;
-export async function dispatch({ op, ids, plan, file, approved, management }) {
+// Firefox can close a message channel before a long scan finishes. Return an
+// acknowledgement immediately and let the library poll this specific run.
+let lastSync;
+export async function dispatch({
+  op,
+  ids,
+  plan,
+  file,
+  approved,
+  management,
+  runId,
+}) {
+  if (op === "sync-start") {
+    check(!busy, "Дождитесь завершения операции");
+    check(typeof runId === "string" && runId);
+    const job = { runId, running: true };
+    lastSync = job;
+    dispatch({ op: "sync", ids, runId }).then(
+      () => {
+        job.running = false;
+      },
+      (e) => {
+        job.running = false;
+        job.error = e.message;
+      },
+    );
+    return { running: true };
+  }
+  if (op === "sync-status")
+    return lastSync?.runId === runId ? lastSync : { unknown: true };
   if (op === "stop") {
     stop = true;
     if (downloading) await control("cancelled");
@@ -27,7 +56,7 @@ export async function dispatch({ op, ids, plan, file, approved, management }) {
       await manage(management, () => stop);
     } else if (op === "sync") {
       check(ids.every((id) => listID.test(id)));
-      const warning = await sync(ids, () => stop, report);
+      const warning = await sync(ids, () => stop, report, undefined, runId);
       if (warning && !stop) {
         await report(warning);
         return;

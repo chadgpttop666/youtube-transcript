@@ -1,6 +1,13 @@
 import { timing } from "./timing.js";
 import { get, write, state, update, visible } from "./db.js";
-import { wait, session, captions, check, lost } from "./youtube.js";
+import {
+  wait,
+  session,
+  captions,
+  check,
+  lost,
+  disconnected,
+} from "./youtube.js";
 export const errors = [
   "connection",
   "timeout",
@@ -43,21 +50,71 @@ async function rememberLists(lists) {
   if (pending.length) await write({ playlists: pending });
 }
 
-export async function sync(ids, stop, report, open = session) {
+export async function requestSync(send, ids) {
+  const runId = crypto.randomUUID();
+  let failures = 0;
+  // Even if the acknowledgement is lost, only retry the status query.
+  for (let first = true; ; first = false) {
+    let status;
+    try {
+      status = first
+        ? await send("sync-start", { runId, ids })
+        : await send("sync-status", { runId });
+    } catch (e) {
+      if (!disconnected(e)) throw e;
+    }
+    if (status?.unknown || (!status && ++failures > 2)) {
+      // The background page restarted or the reply channel was closed.
+      const run = (await get("meta", "syncLog"))?.runs.find(
+        (r) => r.runId === runId,
+      );
+      check(
+        run?.finished,
+        "Нет подтверждения завершения синхронизации. Проверьте журнал и повторите загрузку неполных списков.",
+      );
+      check(!run.failed, labels[run.result] || run.result);
+      return;
+    }
+    if (status) {
+      failures = 0;
+      check(!status.error, status.error);
+      if (!status.running) return;
+    }
+    await wait(2000);
+  }
+}
+
+export async function sync(ids, stop, report, open = session, runId) {
   const options = timing((await get("meta", "syncSpeed"))?.mode);
   const run = {
+    runId,
     time: Date.now(),
     mode: options.mode,
     entries: [],
     result: "В процессе",
   };
   const previous = (await get("meta", "syncLog"))?.runs || [];
+  for (const prior of previous)
+    if (!prior.finished && prior.result === "В процессе")
+      prior.result = "Прервано без подтверждения";
   const log = { id: "syncLog", runs: [run, ...previous.slice(0, 19)] };
   const save = () => write({ meta: [log] });
-  let current = "Каталог";
+  let current = "Каталог",
+    progressLabel = current;
   const note = (reason, info = {}) =>
     run.entries.push({ time: Date.now(), list: current, reason, ...info });
   options.retry = (reason) => note(reason);
+  options.onPage = (pages, received, expected) => {
+    const total = expected == null ? "" : " из " + expected;
+    return report(
+      progressLabel +
+        " · загружено " +
+        received +
+        total +
+        " видео · страница " +
+        pages,
+    );
+  };
   const record = (p) =>
     note(p.complete ? "Получено" : p.error || "Частично", {
       pages: p.pages || 0,
@@ -74,7 +131,10 @@ export async function sync(ids, stop, report, open = session) {
       report,
       (fn, stop, pageId) => open(fn, stop, pageId, options),
       {
-        select: (name) => (current = name),
+        select: (name, label) => {
+          current = name;
+          progressLabel = label;
+        },
         record,
         note,
         save,
@@ -83,6 +143,7 @@ export async function sync(ids, stop, report, open = session) {
     run.result = stop() ? "Остановлено" : result || "Завершено";
     return result;
   } catch (e) {
+    run.failed = true;
     run.result = e.message;
     note(e.message);
     throw e;
@@ -121,8 +182,9 @@ async function scanLibrary(ids, stop, report, open, log) {
     for (; index < lists.length; index++) {
       if (stop()) return;
       const l = lists[index];
-      log.select((l.name || l.id) + " [" + l.id + "]");
-      await report(`${index + 1}/${lists.length} · ${l.name || l.id}`);
+      const label = `${index + 1}/${lists.length} · ${l.name || l.id}`;
+      log.select((l.name || l.id) + " [" + l.id + "]", label);
+      await report(label);
       let p = await api.read(l.id);
       if (p.short && !stop()) {
         log.record(p);
@@ -160,8 +222,8 @@ async function scanLibrary(ids, stop, report, open, log) {
         }
       }
       log.record(p);
-      await log.save();
       await update(l.id, p, l.name);
+      await log.save();
       if (fatal(p.error)) throw Error(p.error);
       if (!p.complete) partial++;
     }
