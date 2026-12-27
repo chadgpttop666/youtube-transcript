@@ -1,3 +1,4 @@
+import { timing } from "./timing.js";
 import { get, write, state, update, visible } from "./db.js";
 import { wait, session, captions, check, lost } from "./youtube.js";
 export const errors = [
@@ -43,6 +44,54 @@ async function rememberLists(lists) {
 }
 
 export async function sync(ids, stop, report, open = session) {
+  const options = timing((await get("meta", "syncSpeed"))?.mode);
+  const run = {
+    time: Date.now(),
+    mode: options.mode,
+    entries: [],
+    result: "В процессе",
+  };
+  const previous = (await get("meta", "syncLog"))?.runs || [];
+  const log = { id: "syncLog", runs: [run, ...previous.slice(0, 19)] };
+  const save = () => write({ meta: [log] });
+  let current = "Каталог";
+  const note = (reason, info = {}) =>
+    run.entries.push({ time: Date.now(), list: current, reason, ...info });
+  options.retry = (reason) => note(reason);
+  const record = (p) =>
+    note(p.complete ? "Получено" : p.error || "Частично", {
+      pages: p.pages || 0,
+      received: p.rows.length,
+      expected: p.count,
+      noId: p.noId || 0,
+      unavailable: p.rows.filter((r) => r.available === false).length,
+    });
+  await save();
+  try {
+    const result = await scanLibrary(
+      ids,
+      stop,
+      report,
+      (fn, stop, pageId) => open(fn, stop, pageId, options),
+      {
+        select: (name) => (current = name),
+        record,
+        note,
+        save,
+      },
+    );
+    run.result = stop() ? "Остановлено" : result || "Завершено";
+    return result;
+  } catch (e) {
+    run.result = e.message;
+    note(e.message);
+    throw e;
+  } finally {
+    run.finished = Date.now();
+    await save();
+  }
+}
+async function scanLibrary(ids, stop, report, open, log) {
   let lists = ids.map((id) => ({ id })),
     index = 0,
     partial = 0,
@@ -52,6 +101,7 @@ export async function sync(ids, stop, report, open = session) {
     if (!lists.length) {
       await report("Читаю каталог плейлистов…");
       const cat = await api.catalog();
+      log.record(cat);
       if (cat.error === lost) {
         await rememberLists(cat.rows);
         throw Error(lost);
@@ -71,8 +121,18 @@ export async function sync(ids, stop, report, open = session) {
     for (; index < lists.length; index++) {
       if (stop()) return;
       const l = lists[index];
+      log.select((l.name || l.id) + " [" + l.id + "]");
       await report(`${index + 1}/${lists.length} · ${l.name || l.id}`);
       let p = await api.read(l.id);
+      if (p.short && !stop()) {
+        log.record(p);
+        log.note("Счётчик больше результата. Повторная сверка");
+        await report("Сверяю количество · " + (l.name || l.id));
+        const again = await api.read(l.id);
+        if (again.complete || again.rows.length >= p.rows.length) p = again;
+        else if (fatal(again.error)) p = { ...p, error: again.error };
+        else log.record(again);
+      }
       // Ordinary playlist page as a read-only fallback for unrecognised browse
       // responses. Never try another route on rate limits or access denial.
       if (
@@ -86,6 +146,8 @@ export async function sync(ids, stop, report, open = session) {
         ].includes(p.error)
       ) {
         try {
+          log.record(p);
+          log.note("Проверка страницы плейлиста");
           const alt = await open((other) => other.read(l.id), stop, l.id);
           if (
             alt.rows.length >= p.rows.length &&
@@ -97,6 +159,8 @@ export async function sync(ids, stop, report, open = session) {
           if (fatal(e.message)) p.error = e.message;
         }
       }
+      log.record(p);
+      await log.save();
       await update(l.id, p, l.name);
       if (fatal(p.error)) throw Error(p.error);
       if (!p.complete) partial++;
@@ -106,6 +170,7 @@ export async function sync(ids, stop, report, open = session) {
     await open(scan, stop);
   } catch (e) {
     if (e.message !== lost || stop()) throw e;
+    log.note("Повторное открытие вкладки");
     await report("Переподключаю рабочую вкладку…");
     await open(scan, stop);
   }

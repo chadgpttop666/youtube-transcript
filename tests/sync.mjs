@@ -258,3 +258,44 @@ test("ошибка доступа не вызывает резервный за�
   assert.equal((await get("playlists", "PLprivate")).complete, false);
   assert.equal((await get("playlists", "PLnormal")).complete, true);
 });
+test("три повтора чтения, таймаут 90 с, журнал без токенов", async (t) => {
+  let n = 0;
+  simulate(t, (m, id, url) => {
+    if (m.op === "ping") return { ready: true, url };
+    if (m.op === "ready") return { data: true };
+    assert.equal(m.timeout, 90000);
+    if (++n < 4) return { error: "transient" };
+    return { data: { playlistVideoListRenderer: { contents: [] } } };
+  });
+  await sync(["PLslow"], stop, () => {});
+  assert.equal(n, 4);
+  const run = (await get("meta", "syncLog")).runs[0];
+  assert.equal(run.mode, "slow4");
+  assert.equal(
+    run.entries.filter((r) => r.reason.includes("повтор")).length,
+    3,
+  );
+  assert.equal(run.entries.at(-1).received, 0);
+});
+test("проверяет неполный результат повторно до перехода к следующему списку", async (t) => {
+  const order = [];
+  simulate(t, (m, id, url) => {
+    if (m.op === "ping") return { ready: true, url };
+    if (m.op === "ready") return { data: true };
+    order.push(m.id);
+    return {
+      data: {
+        playlistHeaderRenderer: { numVideosText: { simpleText: "1" } },
+        playlistVideoListRenderer: {
+          contents:
+            order.length === 1
+              ? []
+              : [{ playlistVideoRenderer: { videoId: "abcdefghijk" } }],
+        },
+      },
+    };
+  });
+  await sync(["PLcount", "PLnext"], stop, () => {});
+  assert.deepEqual(order, ["PLcount", "PLcount", "PLnext"]);
+  assert.equal((await get("playlists", "PLcount")).complete, true);
+});

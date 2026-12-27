@@ -1,3 +1,4 @@
+import { manage } from "./manage.js";
 import { get, write, restore } from "./db.js";
 import { control, drain, enqueue, sync } from "./queue.js";
 import { execute, destructive } from "./commands.js";
@@ -5,7 +6,7 @@ import { check, listID } from "./youtube.js";
 let busy = false,
   stop = false,
   downloading = false;
-export async function dispatch({ op, ids, plan, file, approved }) {
+export async function dispatch({ op, ids, plan, file, approved, management }) {
   if (op === "stop") {
     stop = true;
     if (downloading) await control("cancelled");
@@ -21,7 +22,10 @@ export async function dispatch({ op, ids, plan, file, approved }) {
   try {
     const q = await get("meta", "queue");
     if (op === "wake" && q?.mode !== "running") return;
-    if (op === "sync") {
+    if (op === "manage") {
+      await report("Проверка плейлиста…");
+      await manage(management, () => stop);
+    } else if (op === "sync") {
       check(ids.every((id) => listID.test(id)));
       const warning = await sync(ids, () => stop, report);
       if (warning && !stop) {

@@ -94,6 +94,9 @@ export async function update(id, p, name) {
     rows,
     complete: p.complete,
     editable: p.complete && p.editable,
+    deletable: !!(p.complete && p.editable && p.deleteIds?.includes(id)),
+    description: p.description,
+    privacy: p.privacy,
     error: p.error,
     received: p.rows.length,
     unavailable: p.rows.filter((r) => r.available === false).length,
@@ -201,4 +204,17 @@ export async function restore(file) {
   // Копия не может запустить сохранённый план или сетевую очередь.
   d.meta = [{ id: "queue", mode: "paused" }];
   await write(Object.fromEntries(stores.map((k) => [k, d[k]])), stores);
+}
+
+// Remove only the list and commit its history together. Videos and texts remain.
+export async function forgetPlaylist(id, record) {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(["playlists", "history"], "readwrite");
+    tx.oncomplete = resolve;
+    tx.onabort = () =>
+      reject(tx.error || Error("Ошибка удаления локальной записи"));
+    tx.objectStore("history").put(record);
+    tx.objectStore("playlists").delete(id);
+  });
 }

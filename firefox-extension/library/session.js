@@ -1,7 +1,7 @@
 // Только из фоновой страницы. В DOM и postMessage нет команд изменения библиотеки.
 (() => {
   const origin = "https://www.youtube.com";
-  async function request({ op, id, token, change, title }) {
+  async function request({ op, id, token, change, title, timeout }) {
     if (location.origin !== origin) throw Error("auth");
     const cfg = window.wrappedJSObject.ytcfg;
     if (cfg?.get("LOGGED_IN") == null) throw Error("transient");
@@ -47,6 +47,9 @@
     } else if (op === "edit") {
       path = "browse/edit_playlist";
       body = { playlistId: id, actions: [change] };
+    } else if (op === "delete" && /^PL[\w-]+$/.test(id)) {
+      path = "playlist/delete";
+      body = { playlistId: id };
     } else if (op === "create") {
       path = "playlist/create";
       body = { title, privacyStatus: "PRIVATE", videoIds: [] };
@@ -59,7 +62,9 @@
         redirect: "error",
         headers,
         body: JSON.stringify({ context, ...body }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(
+          op === "browse" && timeout === 90000 ? 90000 : 30000,
+        ),
       },
     );
     if (res.status >= 500 || res.status === 408) throw Error("transient");

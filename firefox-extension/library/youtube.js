@@ -1,3 +1,4 @@
+import { timing } from "./timing.js";
 export const videoID = /^[\w-]{11}$/,
   listID = /^[\w-]{2,100}$/;
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -156,6 +157,21 @@ export function parse(data, catalog = false, more = false) {
     next,
     editable: list?.isEditable === true || header?.isEditable === true,
     name: get("playlistMetadataRenderer")?.title || str(header?.title),
+    description:
+      get("playlistMetadataRenderer")?.description ??
+      (header?.descriptionText ? str(header.descriptionText) : undefined),
+    privacy: header?.privacy,
+    deleteIds: all
+      .flatMap((x) => [
+        x.deletePlaylistServiceEndpoint,
+        x.deletePlaylistEndpoint,
+      ])
+      .filter(Boolean)
+      .map((e) => e.playlistId || e.sourcePlaylistId)
+      .filter(
+        (id) =>
+          typeof id === "string" && id.startsWith("PL") && listID.test(id),
+      ),
     count: countMatch ? Number(countMatch[1]) : undefined,
   };
 }
@@ -172,11 +188,18 @@ export async function collect(read, catalog = false, stop = () => false) {
     for (let i = 0; i < 500; i++) {
       check(!stop(), "Отменено");
       const p = parse(await read(token), catalog, i > 0);
+      out.pages = i + 1;
       if (!i)
         Object.assign(out, {
           name: p.name,
           editable: p.editable,
           count: p.count,
+          description:
+            typeof p.description === "string" ? p.description : undefined,
+          privacy: ["PUBLIC", "UNLISTED", "PRIVATE"].includes(p.privacy)
+            ? p.privacy
+            : undefined,
+          deleteIds: p.deleteIds,
         });
       check(!stop(), "Отменено");
       const before = seen.size;
@@ -220,6 +243,7 @@ export async function collect(read, catalog = false, stop = () => false) {
         if (skipped) issues.push("Не распознано записей: " + skipped);
         check(!issues.length, issues.join(" "));
         check(!ambiguous, "Повторяющиеся записи. Проверьте порядок на сайте.");
+        out.short = out.count > out.rows.length;
         check(
           out.count == null || out.count === out.rows.length,
           "Получено " +
@@ -304,7 +328,12 @@ function samePage(actual, target) {
 
 // Firefox can report complete for the initial document before content scripts run.
 // Confirm the top frame itself is ready, including after a navigation.
-export async function working(path, fn, stop = () => false) {
+export async function working(
+  path,
+  fn,
+  stop = () => false,
+  options = timing("normal"),
+) {
   if (
     browser.permissions &&
     !(await browser.permissions.contains({
@@ -319,7 +348,7 @@ export async function working(path, fn, stop = () => false) {
   const post = (msg) => browser.tabs.sendMessage(tab.id, msg, { frameId: 0 });
   async function ready() {
     let absent = 0;
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < options.timeout / 300; i++) {
       check(!stop(), "Отменено");
       const t = await browser.tabs.get(tab.id);
       if (t.url && t.url !== "about:blank" && !samePage(t.url, target))
@@ -333,7 +362,8 @@ export async function working(path, fn, stop = () => false) {
           if (!disconnected(e)) throw e;
           absent++;
         }
-        if (absent >= 12 && t.status === "complete") throw Error(lost);
+        if (absent >= options.timeout / 300 && t.status === "complete")
+          throw Error(lost);
       }
       await wait(300);
     }
@@ -356,7 +386,8 @@ export async function working(path, fn, stop = () => false) {
           "Связь прервалась во время изменения. Проверьте результат в YouTube перед повтором.",
         );
       if (n >= 1) throw Error(lost);
-      await wait(600);
+      await wait(options.interval);
+      options.retry?.("Восстановление связи с вкладкой");
       await ready();
     }
   }
@@ -373,24 +404,40 @@ export async function working(path, fn, stop = () => false) {
       await browser.tabs.remove(tab.id).catch(() => {});
   }
 }
-export function session(fn, stop = () => false, pageId = null) {
+export function session(
+  fn,
+  stop = () => false,
+  pageId = null,
+  options = timing("normal"),
+) {
   check(pageId === null || listID.test(pageId), "Некорректный ID");
   return working(
     pageId ? "playlist?list=" + pageId : "feed/playlists",
     async (send) => {
       async function call(op, fields = {}) {
         check(!stop(), "Отменено");
-        await wait(650);
-        check(!stop(), "Отменено");
-        const request = { cmd: "library-session", op, ...fields };
-        let r = await send(request);
-        if (
-          ["initial", "browse", "ready"].includes(op) &&
-          r?.error === "transient"
-        ) {
-          await wait(1800);
+        const read = ["initial", "browse", "ready"].includes(op);
+        const request = {
+          cmd: "library-session",
+          op,
+          ...fields,
+          timeout: options.timeout,
+        };
+        let r;
+        for (let attempt = 0; ; attempt++) {
+          if (attempt)
+            options.retry?.("Временная ошибка чтения · повтор " + attempt);
+          const delay = attempt
+            ? Math.max(1800, options.interval)
+            : options.interval;
+          for (let remaining = delay; remaining > 0; remaining -= 500) {
+            check(!stop(), "Отменено");
+            await wait(Math.min(remaining, 500));
+          }
           check(!stop(), "Отменено");
           r = await send(request);
+          if (!read || r?.error !== "transient" || attempt >= options.retries)
+            break;
         }
         if (r?.error === "transient")
           throw Error("Временная ошибка чтения YouTube");
@@ -419,6 +466,17 @@ export function session(fn, stop = () => false, pageId = null) {
           check(p.complete, p.error);
           return p;
         },
+        async deletePlaylist(id) {
+          check(/^PL[\w-]+$/.test(id), "Системный список защищён");
+          const result = await call("delete", { id });
+          check(
+            result.status === "STATUS_SUCCEEDED" ||
+              result.actions?.length ||
+              result.command ||
+              result.responseContext,
+            "Нет подтверждения удаления",
+          );
+        },
         edit: (id, change) => call("edit", { id, change }),
         async create(title) {
           const id = (await call("create", { title })).playlistId;
@@ -429,6 +487,7 @@ export function session(fn, stop = () => false, pageId = null) {
       return fn(api);
     },
     stop,
+    options,
   );
 }
 export async function captions(id) {

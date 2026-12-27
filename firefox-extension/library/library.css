@@ -344,3 +344,30 @@ label {
   display: block;
   margin-left: 26px;
 }
+dialog input[type="text"] {
+  min-width: 220px;
+  flex: 1;
+}
+dialog article {
+  overflow-wrap: anywhere;
+}
+dialog h2 {
+  clear: both;
+}
+dialog button.danger {
+  color: white;
+  background: #ae1e2b;
+  border-color: #ae1e2b;
+}
+dialog button.danger:disabled {
+  opacity: 0.45;
+}
+.sync-log .scroll {
+  max-height: 45vh;
+}
+.sync-log th {
+  white-space: normal;
+}
+.sync-log td:nth-child(2) {
+  min-width: 100px;
+}

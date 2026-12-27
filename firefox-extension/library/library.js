@@ -1,3 +1,10 @@
+import { speeds, timing } from "./timing.js";
+import {
+  managementNames,
+  canDelete,
+  visibility,
+  parseVideo,
+} from "./manage.js";
 import { get, write, state, snapshot, backup } from "./db.js";
 import { labels, errors } from "./queue.js";
 import { names, fields, destructive, validate } from "./commands.js";
@@ -272,6 +279,368 @@ function syncDetails(p) {
     );
   return details.length ? " · " + details.join(" · ") : "";
 }
+async function syncJournal() {
+  const runs = (await get("meta", "syncLog"))?.runs || [];
+  const log = el("div", "sync-log");
+  if (!runs.length)
+    log.append(small("Журнал появится после первой синхронизации."));
+  for (const run of runs) {
+    const details = el(
+      "details",
+      "",
+      el(
+        "summary",
+        "",
+        new Date(run.time).toLocaleString("ru") +
+          " · " +
+          speeds[run.mode] +
+          " · " +
+          run.result,
+      ),
+    );
+    details.ontoggle = () => {
+      if (!details.open || details.childElementCount > 1) return;
+      details.append(
+        table(
+          [
+            "Время",
+            "Список",
+            "Страниц",
+            "Получено / ожидалось",
+            "Без ID",
+            "Недоступно",
+            "Результат",
+          ],
+          run.entries.map((r) => [
+            new Date(r.time).toLocaleTimeString("ru"),
+            r.list,
+            r.pages,
+            r.received == null ? "—" : r.received + " / " + (r.expected ?? "—"),
+            r.noId,
+            r.unavailable,
+            r.reason,
+          ]),
+        ),
+      );
+    };
+    log.append(details);
+  }
+  dialog(
+    h("Журнал синхронизации"),
+    small("Последние 20 запусков. В файле будут названия и ID плейлистов."),
+    bar(
+      btn("Обновить журнал", syncJournal),
+      ...(runs.length
+        ? [
+            btn("Скачать JSON", () =>
+              download("sync-log.json", JSON.stringify(runs, null, 2)),
+            ),
+          ]
+        : []),
+    ),
+    log,
+  );
+  if (log.firstChild?.tagName === "DETAILS") log.firstChild.open = true;
+}
+function manageList(p) {
+  const external = el("a", "", "Открыть в YouTube ↗");
+  external.href = "https://www.youtube.com/playlist?list=" + p.id;
+  external.rel = "noreferrer";
+  external.target = "_blank";
+  const ids = p.rows.map((r) => r.id),
+    unique = [...new Set(ids)];
+  const ordinary = p.editable && p.complete && p.id.startsWith("PL");
+  const run = async (action, value, confirmation) => {
+    dlg.close();
+    await task("manage", {
+      management: {
+        action,
+        id: p.id,
+        version: p.time,
+        value,
+        confirmation,
+        approved: true,
+      },
+    });
+    if (["forget_playlist", "delete_playlist"].includes(action)) await go(3);
+  };
+  const plan = (actions) => {
+    dlg.close();
+    return prepare(actions);
+  };
+  const tools = bar(
+    btn("Обновить список", () => {
+      dlg.close();
+      return task("sync", { ids: [p.id] });
+    }),
+    btn("Сохранить состав", () =>
+      download(
+        p.id + ".json",
+        JSON.stringify(
+          {
+            name: p.name,
+            playlistId: p.id,
+            videos: ids.map((id) => ({
+              id,
+              title: s.index.get(id)?.title,
+              url: url(id),
+            })),
+          },
+          null,
+          2,
+        ),
+      ),
+    ),
+  );
+  const content = [
+    h(p.name),
+    small(
+      p.id +
+        " · " +
+        ids.length +
+        " видео · " +
+        (visibility[p.privacy] || "Доступ неизвестен"),
+    ),
+    bar(external),
+    tools,
+  ];
+  if (p.complete && ids.length) {
+    tools.append(
+      btn("Создать копию", () => {
+        dlg.close();
+        return newList(unique);
+      }),
+    );
+    const destinations = s.playlists.filter(
+      (d) => d.editable && d.complete && d.id !== p.id,
+    );
+    if (destinations.length) {
+      const dest = select(
+        Object.fromEntries(
+          destinations.map((d) => [d.id, d.name + " · " + d.id]),
+        ),
+        destinations[0].id,
+        () => {},
+      );
+      content.push(
+        h("Объединить с другим списком"),
+        small("Копируются только отсутствующие видео. Оба списка сохранятся."),
+        bar(
+          dest,
+          btn("Показать план", () =>
+            plan([{ action: "merge_playlists", from: p.id, to: dest.value }]),
+          ),
+        ),
+      );
+    }
+  }
+  if (ordinary) {
+    const title = input("text", p.name);
+    title.maxLength = 150;
+    const desc = el("textarea", "");
+    desc.maxLength = 5000;
+    desc.value = p.description ?? "";
+    desc.placeholder = "Описание плейлиста";
+    const privacy = select(
+      { "": "Выберите режим", ...visibility },
+      p.privacy || "",
+      () => {},
+    );
+    content.push(
+      h("Параметры YouTube"),
+      bar(
+        title,
+        btn("Переименовать", () =>
+          plan([
+            {
+              action: "rename_playlist",
+              playlistId: p.id,
+              name: title.value.trim(),
+            },
+          ]),
+        ),
+      ),
+      el(
+        "details",
+        "",
+        el("summary", "", "Описание и доступ"),
+        desc,
+        btn("Сохранить описание", () => {
+          if (confirm("Заменить описание «" + p.name + "» в YouTube?"))
+            return run("description", desc.value);
+        }),
+        bar(
+          privacy,
+          btn("Изменить доступ", () => {
+            check(
+              privacy.value && privacy.value !== p.privacy,
+              "Выберите новый режим доступа",
+            );
+            if (
+              confirm(
+                "Изменить доступ к «" +
+                  p.name +
+                  "» на «" +
+                  visibility[privacy.value] +
+                  "»? " +
+                  (privacy.value === "PRIVATE"
+                    ? ""
+                    : "Список может стать виден другим людям."),
+              )
+            )
+              return run("privacy", privacy.value);
+          }),
+        ),
+      ),
+    );
+  }
+  if (p.editable && p.complete) {
+    const link = input("text");
+    link.placeholder = "Ссылка YouTube или ID видео";
+    content.push(
+      h("Состав и порядок"),
+      bar(
+        link,
+        btn("Добавить видео", () => {
+          const id = parseVideo(link.value);
+          if (confirm("Добавить " + id + " в «" + p.name + "»?"))
+            return run("add_video", id);
+        }),
+      ),
+    );
+    if (
+      ids.length > 1 &&
+      unique.length === ids.length &&
+      p.rows.every((r) => r.key)
+    ) {
+      const key = select(
+        {
+          title: "По названию",
+          channel: "По каналу",
+          duration: "По длительности",
+          date: "По дате публикации",
+          priority: "По приоритету",
+          reverse: "Обратный порядок",
+        },
+        "title",
+        () => {},
+      );
+      const direction = select(
+        { asc: "По возрастанию", desc: "По убыванию" },
+        "asc",
+        () => {},
+      );
+      content.push(
+        bar(
+          key,
+          direction,
+          btn("Проверить сортировку", () => {
+            const order = [...ids];
+            if (key.value === "reverse") order.reverse();
+            else
+              order.sort((a, b) => {
+                const x = s.index.get(a)[key.value] ?? "",
+                  y = s.index.get(b)[key.value] ?? "";
+                return (
+                  String(x).localeCompare(String(y), "ru", { numeric: true }) *
+                  (direction.value === "desc" ? -1 : 1)
+                );
+              });
+            check(order.join() !== ids.join(), "Порядок уже совпадает");
+            return plan([
+              { action: "reorder_playlist", playlistId: p.id, order },
+            ]);
+          }),
+        ),
+      );
+    }
+    if (
+      ids.length &&
+      unique.length === ids.length &&
+      p.rows.every((r) => r.key)
+    )
+      content.push(
+        bar(
+          btn(
+            "Очистить список…",
+            () => {
+              if (
+                prompt(
+                  "Будут удалены все записи (" +
+                    ids.length +
+                    ") из «" +
+                    p.name +
+                    "». Для предпросмотра введите название списка.",
+                ) === p.name
+              )
+                return plan(
+                  ids.map((videoId) => ({
+                    action: "remove_video",
+                    from: p.id,
+                    videoId,
+                  })),
+                );
+            },
+            "bad",
+          ),
+        ),
+      );
+  }
+  content.push(
+    h("Удаление"),
+    bar(
+      btn("Убрать из библиотеки", () => {
+        if (
+          confirm(
+            "Убрать «" +
+              p.name +
+              "» только из локальной библиотеки? Видео и тексты останутся. При синхронизации список может вернуться.",
+          )
+        )
+          return run("forget_playlist");
+      }),
+    ),
+  );
+  if (canDelete(p)) {
+    const typed = input("text");
+    typed.placeholder = "Точное название плейлиста";
+    typed.autocomplete = "off";
+    const del = btn(
+      "Удалить в YouTube",
+      () => {
+        if (
+          typed.value === p.name &&
+          confirm(
+            "Безвозвратно удалить «" +
+              p.name +
+              "» (" +
+              p.id +
+              ") из YouTube? Отмена невозможна.",
+          )
+        )
+          return run("delete_playlist", undefined, typed.value);
+      },
+      "danger",
+    );
+    del.disabled = true;
+    typed.oninput = () => {
+      del.disabled = typed.value !== p.name;
+    };
+    content.push(
+      small(
+        "Удаление в YouTube необратимо. Видео и локальные субтитры сохранятся. Для подтверждения введите название списка.",
+      ),
+      bar(typed, del),
+    );
+  } else
+    content.push(
+      small(
+        "Удаление в YouTube доступно только для полностью загруженных личных плейлистов с подтверждённым правом удаления. Проверьте меню списка на сайте.",
+      ),
+    );
+  dialog(...content);
+}
+
 function playlists() {
   if (page === 3) {
     const id = input("text");
@@ -295,6 +664,12 @@ function playlists() {
       ),
     );
   }
+  root.append(
+    bar(
+      btn("Журнал синхронизации", syncJournal),
+      btn("Скорость синхронизации", () => go(9)),
+    ),
+  );
   const incomplete = s.playlists.filter((p) => !p.complete);
   if (incomplete.length)
     root.append(
@@ -338,6 +713,7 @@ function playlists() {
         ),
         new Date(p.time).toLocaleString("ru"),
         bar(
+          btn("Управление", () => manageList(p)),
           btn("Субтитры", () => start(idsFor([p.id]))),
           btn("Экспорт", () => exportFor([p.id])),
         ),
@@ -405,6 +781,7 @@ function videos() {
           syncDetails(p),
       ),
       bar(
+        btn("Управление", () => manageList(p)),
         btn("Субтитры списка", () => start(idsFor([pid]))),
         btn("Экспорт списка", () => exportFor([pid])),
         ...(p.editable && pid.startsWith("PL")
@@ -576,17 +953,29 @@ function videos() {
         ),
       );
       const acts = bar(btn("Открыть", () => detail(v)));
-      if (p?.editable && !sort && !search && !filter && offset + i > 0)
+      if (p?.editable && !sort && !search && !filter && all.length > 1) {
+        const k = offset + i;
+        const move = (to) => {
+          check(
+            Number.isInteger(to) && to >= 0 && to < all.length,
+            "Укажите позицию от 1 до " + all.length,
+          );
+          if (to === k) return;
+          const order = all.map((v) => v.id);
+          order.splice(to, 0, order.splice(k, 1)[0]);
+          return prepare([
+            { action: "reorder_playlist", playlistId: pid, order },
+          ]);
+        };
+        if (k > 0) acts.append(btn("↑", () => move(k - 1)));
+        if (k < all.length - 1) acts.append(btn("↓", () => move(k + 1)));
         acts.append(
-          btn("↑", () => {
-            const order = all.map((v) => v.id),
-              k = offset + i;
-            [order[k], order[k - 1]] = [order[k - 1], order[k]];
-            return prepare([
-              { action: "reorder_playlist", playlistId: pid, order },
-            ]);
+          btn("Позиция", () => {
+            const n = prompt("Новая позиция от 1 до " + all.length, k + 1);
+            if (n !== null) return move(Number(n) - 1);
           }),
         );
+      }
       return [
         checkBox,
         img,
@@ -1224,7 +1613,9 @@ async function historyPage() {
           "",
           new Date(item.time).toLocaleString("ru") +
             " · " +
-            names[item.target?.action] +
+            (names[item.target?.action] ||
+              managementNames[item.target?.action] ||
+              "Операция") +
             " · " +
             item.result,
         ),
@@ -1238,8 +1629,31 @@ async function historyPage() {
       box("Здесь появятся результаты команд и доступные действия отмены."),
     );
 }
-function settings() {
+async function settings() {
+  const mode = timing((await get("meta", "syncSpeed"))?.mode).mode;
+  if (page !== 9) return;
+  const speed = select(speeds, mode, async (value) => {
+    await write({ meta: [{ id: "syncSpeed", mode: value }] });
+    hint.textContent = describe(value);
+  });
+  const describe = (value) => {
+    const t = timing(value);
+    return (
+      "Ожидание до " +
+      t.timeout / 1000 +
+      " с. Повторов при временной ошибке чтения — " +
+      t.retries +
+      ". Применяется со следующей синхронизации."
+    );
+  };
+  const hint = small(describe(mode));
   root.append(
+    box(
+      h("Синхронизация"),
+      bar("Интервал запросов", speed),
+      hint,
+      bar(btn("Журнал синхронизации", syncJournal)),
+    ),
     box(
       bar(
         "Тема",
