@@ -6,7 +6,7 @@ import {
   parseVideo,
 } from "./manage.js";
 import { get, write, state, snapshot, backup } from "./db.js";
-import { labels, errors } from "./queue.js";
+import { labels, errors, requestSync } from "./queue.js";
 import { names, fields, destructive, validate } from "./commands.js";
 import {
   build,
@@ -175,7 +175,8 @@ async function task(op, data = {}) {
   notice();
   $("#stop").hidden = false;
   try {
-    await send(op, data);
+    if (op === "sync") await requestSync(send, data.ids);
+    else await send(op, data);
   } finally {
     if (![6, 7].includes(page)) await render();
     $("#stop").hidden = true;
