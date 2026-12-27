@@ -93,6 +93,7 @@ export async function update(id, p, name) {
     name: p.name || name || old?.name || id,
     rows,
     complete: p.complete,
+    availableOnly: p.availableOnly === true,
     editable: p.complete && p.editable,
     deletable: !!(p.complete && p.editable && p.deleteIds?.includes(id)),
     description: p.description,
@@ -148,12 +149,17 @@ export async function checkpoint(s, batch) {
   });
   return id;
 }
-export async function snapshot(s, ids = s.videos.map((v) => v.id)) {
+export async function snapshot(
+  s,
+  ids = s.videos.map((v) => v.id),
+  distribution,
+) {
   const snap = {
     id: crypto.randomUUID(),
     time: Date.now(),
     structure: structure(s),
     ids,
+    distribution,
   };
   await write({ snapshots: [snap] });
   return snap.id;
